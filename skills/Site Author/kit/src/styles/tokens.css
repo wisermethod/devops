@@ -147,10 +147,9 @@
   html:has(body[data-kit-layout] > header[data-sticky]) {
     scroll-padding-top: var(--sticky-offset, 5.5rem);
   }
-  [data-kit-layout]:has(> header[data-sticky]) > .skip-link:focus {
-    z-index: 30;
-  }
+  /* Above a positioned first section too, with or without a sticky header. */
   [data-kit-layout] > .skip-link:focus {
+    z-index: 30;
     display: inline-flex;
     align-items: center;
     min-height: 44px;

@@ -16,11 +16,14 @@ console.log(versionLine());
 const CHECK_VERSION = "0.7.0";
 const FUNCTION_VERSION = "0.5.0";
 const KNOWN_VERSIONS = ["0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.3.0", "0.4.0", "0.4.1", "0.4.2", "0.4.3", FUNCTION_VERSION, "0.6.0", CHECK_VERSION];
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const RAW_TEXT = new Set(["script", "style", "textarea", "title"]);
 const JS_UNICODE_ESCAPE = String.raw`\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})`;
 const JS_IDENTIFIER_SOURCE = String.raw`(?:[$_\p{ID_Start}]|${JS_UNICODE_ESCAPE})(?:[$\p{ID_Continue}\u200c\u200d]|${JS_UNICODE_ESCAPE})*`;
 const JS_IDENTIFIER = new RegExp(JS_IDENTIFIER_SOURCE, "uy");
-const JS_REGEX_AFTER = new Set("return typeof instanceof in of new delete void throw case do else yield await".split(" "));
+const JS_CONTROL = new Set(["if", "while", "for", "with"]);
+const JS_PUNCTUATOR = /(?:=>|\+\+|--|\?\.|&&=?|\|\|=?|\?\?=?|\*\*=?|(?:===|!==|>>>?=?|<<=?|[=<>!+*%/^&|-]=))/y;
+const JS_EXPRESSION_AFTER = new Set("return typeof instanceof in of new delete void throw case yield await default".split(" "));
 const JS_COMMENT = String.raw`\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*[\n\r\u2028\u2029]`;
 const JS_GAP = String.raw`(?:\s|${JS_COMMENT})*`;
 const STATIC_IMPORT = staticImportPattern();
@@ -1097,13 +1100,13 @@ const FOREIGN = new Set(["svg", "math"]);
 const HTML_INSIDE_FOREIGN = new Set(["foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml"]);
 const BREAKOUT = new Set(["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"]);
 // From just after a tag's name to its closing >, reading attributes as HTML does, so a / inside an unquoted value is that value's.
-function readTag(html, k, astro = false) {
+function readTag(html, k, astro = false, readExpression = skipJsBraces) {
   while (k < html.length) {
     const c = html[k];
     if (c === ">") return { end: k, selfClosing: false };
     if (c === "/") { if (html[k + 1] === ">") return { end: k + 1, selfClosing: true }; k++; continue; }
     if (/\s/.test(c)) { k++; continue; }
-    if (astro && c === "{") { k = skipJsBraces(html, k); continue; }
+    if (astro && c === "{") { k = readExpression(html, k); continue; }
     k++;
     while (k < html.length && !/[\s/>=]/.test(html[k])) k++;
     while (k < html.length && /\s/.test(html[k])) k++;
@@ -1112,7 +1115,7 @@ function readTag(html, k, astro = false) {
     while (k < html.length && /\s/.test(html[k])) k++;
     const q = html[k];
     if (q === '"' || q === "'") { const e = html.indexOf(q, k + 1); k = e === -1 ? html.length : e + 1; }
-    else if (astro && q === "{") k = skipJsBraces(html, k);
+    else if (astro && q === "{") k = readExpression(html, k);
     else while (k < html.length && !/[\s>]/.test(html[k])) k++;
   }
   return { end: html.length, selfClosing: false };
@@ -1264,9 +1267,15 @@ function skipJsRegex(code, i) {
   }
   return i;
 }
-function* jsTokens(code, start = 0, { markup = false, onExpression, onPiece } = {}) {
+function* jsTokens(code, start = 0, { markup = false, expression = false, onExpression, onPiece, readMarkup } = {}) {
+  const contexts = [{}];
   let regexAllowed = true;
+  let statementStart = !expression;
   let previous;
+  let member = false;
+  let label = false;
+  let asyncExpression = false;
+  let previousEnd = start;
   for (let i = start; i < code.length;) {
     const c = code[i];
     if (/\s/.test(c)) { i++; continue; }
@@ -1279,29 +1288,83 @@ function* jsTokens(code, start = 0, { markup = false, onExpression, onPiece } = 
     if (commentEnd !== i) { i = commentEnd; continue; }
     const begin = i;
     const regexEnd = !markup && c === "/" && regexAllowed ? skipJsRegex(code, i) : i;
+    const markupEnd = c === "<" && regexAllowed ? readMarkup?.(i) : undefined;
     let value;
-    if (c === '"' || c === "'" || c === "`") {
+    let kind;
+    if (markupEnd > i) {
+      kind = "markup";
+      i = markupEnd;
+    } else if (c === '"' || c === "'" || c === "`") {
+      kind = "string";
       i = skipJsString(code, i, onExpression, onPiece);
     } else if (regexEnd !== i) {
+      kind = "regex";
       i = regexEnd;
     } else {
-      JS_IDENTIFIER.lastIndex = i;
+      JS_IDENTIFIER.lastIndex = JS_PUNCTUATOR.lastIndex = i;
       const word = JS_IDENTIFIER.exec(code);
-      value = word?.[0] ?? c;
-      if ((c === "+" || c === "-") && code[i + 1] === c) value += c;
+      kind = word ? "word" : "punctuator";
+      value = word?.[0] ?? JS_PUNCTUATOR.exec(code)?.[0] ?? c;
       i += value.length;
     }
-    regexAllowed = (previous !== "." && JS_REGEX_AFTER.has(value))
-      || (value?.length === 1 && "(,=:[!&|?{};+-*%<>~^".includes(value));
+
+    const context = contexts.at(-1);
+    const depth = contexts.length - 1;
+    const wasStatementStart = statementStart;
+    const returnLineBreak = previous === "return" && /[\r\n\u2028\u2029]/.test(code.slice(previousEnd, begin));
+    const expressionPosition = regexAllowed && !statementStart && !returnLineBreak;
+    statementStart = false;
+    regexAllowed = false;
+    if (value === "function" && !member) {
+      context.functionExpression = (expressionPosition || asyncExpression) && previous !== "default";
+    } else if (value === "class" && !member) {
+      context.classExpression = expressionPosition && previous !== "default";
+    } else if (value === "(") {
+      const control = JS_CONTROL.has(previous) && !member;
+      contexts.push({ close: ")", control, functionExpression: context.functionExpression });
+      delete context.functionExpression;
+      regexAllowed = true;
+    } else if (value === "[") {
+      contexts.push({ close: "]" });
+      regexAllowed = true;
+    } else if (value === "{") {
+      // Arrow bodies are blocks, but the completed arrow is an expression.
+      const arrow = previous === "=>";
+      const body = context.bodyExpression ?? context.classExpression;
+      const object = body === undefined && !arrow && expressionPosition;
+      contexts.push({ close: "}", expression: body ?? (arrow || object) });
+      delete context.bodyExpression;
+      delete context.classExpression;
+      regexAllowed = true;
+      statementStart = !object;
+    } else if (depth > 0 && value === context.close) {
+      contexts.pop();
+      if (value === ")") {
+        contexts.at(-1).bodyExpression = context.functionExpression;
+        regexAllowed = statementStart = context.control;
+      } else if (value === "}") {
+        regexAllowed = statementStart = !context.expression;
+      }
+    } else if (value === ";" || value === ":" && label
+      || !member && ["else", "do", "try", "finally"].includes(value)) {
+      regexAllowed = statementStart = true;
+    } else if (!member && JS_EXPRESSION_AFTER.has(value)
+      || kind === "punctuator" && /^[,=!:?&|+*%<>~^/-]/.test(value) && !["++", "--", "?."].includes(value)) {
+      regexAllowed = true;
+    }
+
+    label = wasStatementStart && kind === "word";
+    asyncExpression = value === "async" && expressionPosition && previous !== "default";
+    member = value === "." || value === "?." || kind === "word" && member;
     previous = value;
-    yield { start: begin, end: i, value };
+    previousEnd = i;
+    yield { start: begin, end: i, value, kind, depth };
   }
 }
-function skipJsBraces(code, i) {
-  let depth = 1;
-  for (const token of jsTokens(code, i + 1)) {
-    if (token.value === "{") depth++;
-    else if (token.value === "}" && --depth === 0) return token.end;
+function skipJsBraces(code, i, { readMarkup, onWord } = {}) {
+  for (const token of jsTokens(code, i + 1, { expression: true, readMarkup })) {
+    if (token.value === "}" && token.depth === 0) return token.end;
+    if (token.kind === "word") onWord?.(token.value);
   }
   return code.length;
 }
@@ -1374,11 +1437,11 @@ function readImportSpecifier(code, i) {
   }
   return null;
 }
-function importSpecifiers(code, markup = false) {
+function importSpecifiers(code, markup = false, expression = false) {
   const found = [];
   let offset = 0;
-  const onExpression = (start, end) => found.push(...importSpecifiers(code.slice(start, end)));
-  for (const token of jsTokens(code, 0, { markup, onExpression })) {
+  const onExpression = (start, end) => found.push(...importSpecifiers(code.slice(start, end), false, true));
+  for (const token of jsTokens(code, 0, { markup, expression, onExpression })) {
     if (token.start < offset || token.value !== "import") continue;
     const spec = readImportSpecifier(code, token.end);
     if (!spec) continue;
@@ -1387,30 +1450,35 @@ function importSpecifiers(code, markup = false) {
   }
   return found;
 }
-function tagAttrs(tag, astro = false) {
-  const attrs = {};
+function tagAttrs(tag, astro = false, onValue, readExpression = skipJsBraces) {
+  const attrs = Object.create(null);
   const open = /^<\/?([A-Za-z][A-Za-z0-9:-]*)/.exec(tag);
   if (!open) return attrs;
   let i = open[0].length;
   while (i < tag.length) {
     while (i < tag.length && /[\s/]/.test(tag[i])) i++;
     if (i >= tag.length || tag[i] === ">") break;
-    if (astro && tag[i] === "{") { i = skipJsBraces(tag, i); continue; }
+    if (astro && tag[i] === "{") { i = readExpression(tag, i); continue; }
     const name = /^[A-Za-z_:][-\w:.]*/.exec(tag.slice(i));
     if (!name) { i++; continue; }
     const key = name[0].toLowerCase();
     i += name[0].length;
     while (i < tag.length && /\s/.test(tag[i])) i++;
-    if (tag[i] !== "=") { attrs[key] = ""; continue; }
+    if (tag[i] !== "=") {
+      attrs[key] = "";
+      onValue?.(key, undefined, false);
+      continue;
+    }
     i++;
     while (i < tag.length && /\s/.test(tag[i])) i++;
     const q = tag[i];
+    const expression = astro && q === "{";
     if (q === '"' || q === "'") {
       const end = tag.indexOf(q, i + 1);
       attrs[key] = tag.slice(i + 1, end === -1 ? tag.length : end);
       i = end === -1 ? tag.length : end + 1;
-    } else if (astro && q === "{") {
-      const end = skipJsBraces(tag, i);
+    } else if (expression) {
+      const end = readExpression(tag, i);
       attrs[key] = tag.slice(i, end);
       i = end;
     } else {
@@ -1418,6 +1486,7 @@ function tagAttrs(tag, astro = false) {
       while (i < tag.length && !/[\s>]/.test(tag[i])) i++;
       attrs[key] = tag.slice(start, i);
     }
+    onValue?.(key, attrs[key], expression);
   }
   return attrs;
 }
@@ -1425,61 +1494,105 @@ function isAbsoluteAddress(value) {
   const v = String(value).trim();
   return /^https?:/i.test(v) || v.startsWith("//");
 }
-function remoteAssetTags(code) {
-  const hits = [];
-  for (let i = 0; i < code.length; i++) {
-    if (code.startsWith("<!--", i)) {
-      const end = code.indexOf("-->", i + 4);
-      i = end === -1 ? code.length : end + 2;
-      continue;
-    }
-    const c = code[i];
-    if (c === '"' || c === "'" || c === "`") { i = skipJsString(code, i) - 1; continue; }
-    if (c === "/" && code[i + 1] === "*") {
-      const end = code.indexOf("*/", i + 2);
-      i = end === -1 ? code.length : end + 1;
-      continue;
-    }
-    if (c === "/" && code[i + 1] === "/" && code[i - 1] !== ":") {
-      const end = code.indexOf("\n", i + 2);
-      i = end === -1 ? code.length : end;
-      continue;
-    }
-    const open = /^<(script|link)(?=[\s/>])/i.exec(code.slice(i, i + 16));
-    if (!open) continue;
-    const name = open[1].toLowerCase();
-    const read = readTag(code, i + open[0].length);
-    const tag = code.slice(i, read.end + 1);
-    const attrs = tagAttrs(tag);
-    const value = name === "script" ? attrs.src : attrs.href;
-    if (typeof value === "string" && isAbsoluteAddress(value)) hits.push({ name, value: value.trim() });
-    i = read.end;
+function customTags(text, start) {
+  const tags = [];
+  function scanExpression(code, i, outerReferences) {
+    const references = new Set();
+    return skipJsBraces(code, i, {
+      readMarkup: (index) => scanElement(index, [...outerReferences, references], true),
+      onWord: (word) => references.add(decodeJsIdentifier(word)),
+    });
   }
-  return hits;
-}
-function* customScripts(text, start) {
-  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:-]*)(?=[\s/>])/gi;
-  tags.lastIndex = start;
-  for (let match; (match = tags.exec(text));) {
-    if (!match[1]) continue;
-    const name = match[1].toLowerCase();
-    const tag = readTag(text, tags.lastIndex, true);
-    tags.lastIndex = tag.end + 1;
-    if (!RAW_TEXT.has(name)) continue;
-    const bodyStart = tags.lastIndex;
+  function scanElement(i, references, readChildren) {
+    const open = /^(?:<([a-z][\w:.-]*)(?=[\s/>])|(<>))/i.exec(text.slice(i));
+    if (!open) return i;
+    const name = open[1] ?? "";
+    const lower = name.toLowerCase();
+    const expressionEnds = new Map();
+    const readExpression = (code, index) => {
+      const end = scanExpression(code, index, references);
+      expressionEnds.set(index - i, end - i);
+      return end;
+    };
+    const tag = name
+      ? readTag(text, i + open[0].length, true, readExpression)
+      : { end: i + 1, selfClosing: false };
+    const bodyStart = tag.end + 1;
     let bodyEnd = bodyStart;
-    if (!tag.selfClosing) {
-      const closingTag = new RegExp(`</${name}\\s*>`, "gi");
+    let next = bodyStart;
+    if (RAW_TEXT.has(lower) && !tag.selfClosing) {
+      const closingTag = new RegExp(`</${lower}\\s*>`, "gi");
       closingTag.lastIndex = bodyStart;
       const close = closingTag.exec(text);
       bodyEnd = close?.index ?? text.length;
-      tags.lastIndex = close ? closingTag.lastIndex : text.length;
+      next = close ? closingTag.lastIndex : text.length;
+    } else if (readChildren && !tag.selfClosing && !VOID_TAGS.has(lower)) {
+      next = scanMarkup(bodyStart, references, lower);
     }
-    if (name === "script") {
-      const attrs = tagAttrs(text.slice(match.index, tag.end + 1), true);
-      yield { start: bodyStart, end: bodyEnd, attrs };
+    if (name) tags.push({ name, tag: text.slice(i, bodyStart), index: i, start: bodyStart, end: bodyEnd, references, expressionEnds });
+    return next;
+  }
+  function scanMarkup(i, references, closingName) {
+    const markers = /<!--[\s\S]*?(?:-->|$)|<\/([a-z][\w:.-]*)?\s*>|[<{]/gi;
+    markers.lastIndex = i;
+    for (let match; (match = markers.exec(text));) {
+      if (match[0] === "{") {
+        markers.lastIndex = scanExpression(text, match.index, references);
+      } else if (match[0] === "<") {
+        markers.lastIndex = Math.max(markers.lastIndex, scanElement(match.index, references, closingName !== undefined));
+      } else if (closingName !== undefined && match[0].startsWith("</")
+        && (match[1] ?? "").toLowerCase() === closingName) {
+        return markers.lastIndex;
+      }
+    }
+    return text.length;
+  }
+  scanMarkup(start, []);
+  return tags.sort((a, b) => a.index - b.index);
+}
+// File site code serializes each markup segment as a quoted literal.
+function frontmatterStrings(code) {
+  const tokens = [...jsTokens(code)].filter(({ depth }) => depth === 0);
+  const constants = new Map();
+  // Every top-level const name, whatever it is assigned, and every string literal in the frontmatter joined in source order and decoded:
+  // a packaged component assembles its markup from literals and escaped props, so the literals, joined, are what could carry a tag.
+  constants.declared = new Set();
+  constants.joined = [...jsTokens(code)].filter(({ kind }) => kind === "string").map(({ start, end }) => decodeJsString(code.slice(start + 1, end - 1))).join("");
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].value !== "const" || [".", "?."].includes(tokens[i - 1]?.value)) continue;
+    const name = tokens[i + 1];
+    if (name?.kind !== "word" || tokens[i + 2]?.value !== "=") continue;
+    constants.declared.add(decodeJsIdentifier(name.value));
+    let j = i + 3;
+    let html = "";
+    while (tokens[j]?.kind === "string" && code[tokens[j].start] !== "`") {
+      const { start, end } = tokens[j++];
+      html += decodeJsString(code.slice(start + 1, end - 1));
+      const next = tokens[j];
+      // A line break can terminate a declaration only if the next token cannot continue its initializer.
+      if (!next || next.value === ";" || next.value === "," || next.kind === "word"
+        && !["in", "instanceof", "as", "satisfies"].includes(next.value)
+        && /[\r\n\u2028\u2029]/.test(code.slice(end, next.start))) {
+        constants.set(decodeJsIdentifier(name.value), html);
+        break;
+      }
+      if (next.value !== "+") break;
+      j++;
     }
   }
+  return constants;
+}
+function hasEventAttribute(html) {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<[a-z][\w:.-]*(?=[\s/>])/gi;
+  for (let match; (match = tags.exec(html));) {
+    if (match[0].startsWith("<!--")) continue;
+    const tag = readTag(html, tags.lastIndex);
+    tags.lastIndex = tag.end + 1;
+    let event = false;
+    tagAttrs(html.slice(match.index, tags.lastIndex), false, (name, value) => { event ||= value !== undefined && /^on./.test(name); });
+    if (event) return true;
+  }
+  return false;
 }
 function staysInsideCustom(fromFile, spec) {
   if (spec.includes("\\") || spec.includes("\0")) return false;
@@ -1537,27 +1650,30 @@ function classifyImport(spec, fromFile, deps) {
   if (name && deps.has(name)) return null;
   return `import "${spec}" is not a relative path inside src/custom/, astro:content, or a kit dependency`;
 }
-function scriptAddresses(code) {
+function decodeJsString(value) {
+  return value.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{1,2}|[4-7][0-7]?|[0-3])|(\r\n|[\s\S]))/g,
+    (escape, point, word, byte, octal, char) => {
+      if (point) {
+        const number = parseInt(point, 16);
+        return number <= 0x10ffff ? String.fromCodePoint(number) : escape;
+      }
+      if (word || byte) return String.fromCharCode(parseInt(word ?? byte, 16));
+      if (octal) return String.fromCharCode(parseInt(octal, 8));
+      if (/[\n\r\u2028\u2029]/.test(char)) return "";
+      const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+      return controls[char] ?? char;
+    },
+  );
+}
+function scriptAddresses(code, expression = false) {
   const hits = [];
   const onPiece = (start, end) => {
-    const value = code.slice(start, end).replace(
-      /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{1,2}|[4-7][0-7]?|[0-3])|(\r\n|[\s\S]))/g,
-      (escape, point, word, byte, octal, char) => {
-        if (point) {
-          const number = parseInt(point, 16);
-          return number <= 0x10ffff ? String.fromCodePoint(number) : escape;
-        }
-        if (word || byte) return String.fromCharCode(parseInt(word ?? byte, 16));
-        if (octal) return String.fromCharCode(parseInt(octal, 8));
-        if (/[\n\r\u2028\u2029]/.test(char)) return "";
-        const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
-        return controls[char] ?? char;
-      },
-    );
+    const value = decodeJsString(code.slice(start, end));
     if (isAbsoluteAddress(value)) hits.push(value);
   };
-  const onExpression = (start, end) => hits.push(...scriptAddresses(code.slice(start, end)));
-  for (const token of jsTokens(code, 0, { onPiece, onExpression })) {
+  const onExpression = (start, end) => hits.push(...scriptAddresses(code.slice(start, end), true));
+  for (const token of jsTokens(code, 0, { expression, onPiece, onExpression })) {
     // The callbacks inspect the string literals and their interpolations.
   }
   return hits;
@@ -1663,7 +1779,38 @@ function checkCustomAstro(file, deps) {
     offset = front[0].length;
   }
   const markup = [];
-  for (const { start, end, attrs } of customScripts(text, offset)) {
+  let constants;
+  for (const { name, tag, start, end, references, expressionEnds } of customTags(text, offset)) {
+    let htmlExpression;
+    let htmlAssignments = 0;
+    const attrs = tagAttrs(tag, true, (key, value, expression) => {
+      if (key !== "set:html") return;
+      htmlAssignments++;
+      if (expression) htmlExpression = value;
+    }, (code, i) => expressionEnds.get(i) ?? skipJsBraces(code, i));
+    const lower = name.toLowerCase();
+    const address = lower === "script" ? attrs.src : lower === "link" ? attrs.href : undefined;
+    if (address !== undefined && isAbsoluteAddress(address)) {
+      const asset = lower === "script" ? "script src" : "link href";
+      problems.add(`<${asset}="${address.trim()}"> must not load an absolute http:, https: or // address`);
+    }
+    if (lower !== "script") {
+      if (!Object.hasOwn(attrs, "set:html")) continue;
+      if (name !== "Fragment") {
+        problems.add(`<${name}> uses set:html, which check only allows on <Fragment>`);
+        continue;
+      }
+      const binding = htmlAssignments === 1 && htmlExpression?.slice(1, -1).trim();
+      const identifier = binding && new RegExp(`^${JS_IDENTIFIER_SOURCE}$`, "u").test(binding);
+      constants ??= frontmatterStrings(front?.index === 0 ? front[1] : "");
+      const bindingName = identifier ? decodeJsIdentifier(binding) : undefined;
+      // A name used by the surrounding expression may resolve to a local binding.
+      const declared = bindingName !== undefined && constants.declared.has(bindingName) && !references.some((words) => words.has(bindingName));
+      if (!declared) problems.add("<Fragment> set:html requires a frontmatter const");
+      else if (/<script/i.test(constants.joined)) problems.add("<Fragment> set:html: the frontmatter's string literals, joined, contain a script tag");
+      else if (hasEventAttribute(constants.joined)) problems.add("<Fragment> set:html: the frontmatter's string literals, joined, contain an event-handler attribute");
+      continue;
+    }
     const body = text.slice(start, end);
     markup.push(text.slice(offset, start));
     offset = end;
@@ -1691,10 +1838,6 @@ function checkCustomAstro(file, deps) {
   }
   if (importsThree) tooOld("three", where);
   for (const problem of problems) fail(`${where}: ${problem}`);
-  for (const hit of remoteAssetTags(text)) {
-    const tag = hit.name === "script" ? "script src" : "link href";
-    fail(`${where}: <${tag}="${hit.value}"> must not load an absolute http:, https: or // address`);
-  }
 }
 function checkCustomCss(file) {
   let text;
@@ -1819,7 +1962,6 @@ function builtPageFacts(html) {
   }
   return facts;
 }
-const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const LABEL_FREE_INPUT = new Set(["hidden", "submit", "reset", "button", "image"]);
 function snippetOf(tag) {
   const flat = tag.replace(/\s+/g, " ").trim();

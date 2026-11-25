@@ -637,3 +637,96 @@ for (const [label, open, close] of [
     });
   }
 }
+
+for (const [name, source, diagnostic] of [
+  ['regex after an if condition', `<script>
+if (1) /["']/;
+s.src = "${cdnScene}";
+</script>`, /<script> string "https:\/\/cdn\.jsdelivr\.net/],
+  ['division after an object literal',
+    `<script>const n={a:1}/2;s.src="${cdnScene}";</script>`, /<script> string "https:\/\/cdn\.jsdelivr\.net/],
+  ['template suffix after a regex in an expression', '<script>s.src = `${function () {\n'
+    + '  if (1) /}/;\n  return "";\n}()}' + cdnScene.slice(6) + '`;</script>',
+    /<script> string "\/\/cdn\.jsdelivr\.net/],
+  ['set:html on a div', `---
+const html = '<script>var s=document.createElement("script");s.src="${cdnScene}";document.head.appendChild(s)</script>';
+---
+<div set:html={html}></div>`, /<div>.*set:html/],
+]) {
+  test('Check round 2 reviewer input refuses ' + name, () => {
+    const result = checkScene(source);
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && diagnostic.test(line)), result.stderr);
+  });
+}
+
+for (const [name, source] of [
+  ['division after a parenthesised expression', '<script>const r = (a + b) / 2;</script>'],
+  ['a regex after an object assignment', `<script>const n = { a: 1 }; /["']/;</script>`],
+  ['a packaged Fragment and escaped text', String.raw`---
+const markup = "\u003csection\u003e" + '<p>Hello</p>' + "\u003c/section\u003e";
+---
+<Fragment set:html={markup} />
+<p set:text={markup} />`],
+  ['a packaged Fragment assembled from literals and an escaped prop, as File site code builds it', `---
+const esc = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const markup = "<p>" + (Object.hasOwn(Astro.props, "title") ? esc(Astro.props.title) : "Approved title") + "</p>";
+---
+<Fragment set:html={markup} />`],
+]) {
+  test('Check round 2 admits ' + name, () => {
+    const result = checkScene(source);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+  });
+}
+
+for (const [name, declaration, diagnostic] of [
+  ['a script tag in decoded markup', String.raw`const html = '<Sc' + '\u0072ipt></script>';`, /script tag/],
+  ['an event handler in decoded markup', String.raw`const html = '<p ON' + '\x43LICK = "go()">Hi</p>';`, /event-handler/],
+  ['a script tag split around a dynamic operand', 'const html = "<scr" + Astro.props.text + "ipt>";', /script tag/],
+  ['a nested binding', 'if (true) { const html = "<p>"; }', /frontmatter const/],
+  ['a mutable binding', 'let html = "<p>";', /frontmatter const/],
+]) {
+  test('Check round 2 rejects Fragment markup with ' + name, () => {
+    const result = checkScene(`---\n${declaration}\n---\n<Fragment set:html={html} />`);
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && diagnostic.test(line)), result.stderr);
+  });
+}
+
+test('Check round 2 keeps regex bodies and braces separate in each lexer context', () => {
+  const result = checkScene(String.raw`<script>
+if (condition) /"https:\/\/example.com"/;
+while (condition) /"https:\/\/example.com"/;
+for (;;) /"https:\/\/example.com"/;
+with (context) /"https:\/\/example.com"/;
+if (condition) {} /"https:\/\/example.com"/;
+function declared() {} /"https:\/\/example.com"/;
+class Declared {} /"https:\/\/example.com"/;
+const f = function () {} / 2 + "";
+const g = async function () {} / 2 + "";
+const C = class {} / 2 + "";
+const n = (left + right) / 2 + "";
+</script>`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});
+
+test('Check round 2 finds set:html in a nested Astro attribute expression', () => {
+  const result = checkScene('<Card child={show && <div data-value={1 > 0} set:html={html} />} />');
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && /<div>.*set:html/.test(line)), result.stderr);
+});
+
+test('Check round 2 ignores tag-shaped text in an escaped Astro expression', () => {
+  const result = checkScene(`<p>{'<div set:html={html} />'}</p>`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});
+
+test('Check round 2 requires a Fragment binding to resolve to frontmatter', () => {
+  const result = checkScene(`---
+const html = '<p>Hi</p>';
+---
+{items.map((html) => <Fragment set:html={html} />)}`);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && /frontmatter const/.test(line)), result.stderr);
+});

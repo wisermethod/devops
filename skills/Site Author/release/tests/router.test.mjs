@@ -212,12 +212,111 @@ test('Upgrade refreshes through the shared path before kit replacement and updat
   const before = read(dir);
   const out = command('upgrade.mjs', ['--site', dir, '--kit', KIT]);
   assert.equal(out.status, 0, out.stderr+out.stdout);
-  assert.equal(assessRouter(dir, '0.6.0').stale, false);
+  assert.equal(assessRouter(dir, '0.7.0').stale, false);
   assert.ok(archives(dir).some((name) => fs.readFileSync(path.join(dir, 'zArchive', name), 'utf8') === before));
-  assert.match(read(dir), /kitVersion: 0\.6\.0/);
+  assert.match(read(dir), /kitVersion: 0\.7\.0/);
   assert.ok(!out.stdout.includes('was not touched'));
   const check = command('check.mjs', [dir]);
   assert.equal(check.status, 0, check.stderr+check.stdout);
+});
+
+const CUSTOM_SCENE = 'src/custom/components/Scene.astro';
+function checkScene(source, version = '0.7.0') {
+  const dir = envelope(CURRENT, version, true);
+  const file = path.join(dir, 'site', CUSTOM_SCENE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, source);
+  return command('check.mjs', [dir]);
+}
+
+test('Check admits literal dynamic imports and keeps kit dependency subpaths', () => {
+  const result = checkScene([
+    '<script>',
+    "  const scene = import('three');",
+    '  const gpu = import /* lazy */ ( "three/webgpu" /* installed */ );',
+    '  const source = import(`three/src/math/Vector3.js`);',
+    '</script>',
+  ].join('\n'));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+for (const [expression, message] of [
+  ['import(name)', /import\(\) requires exactly one string literal/],
+  ["import('three' + name)", /import\(\) requires exactly one string literal/],
+  ["import('three', {})", /import\(\) requires exactly one string literal/],
+  ['import(`three/${name}`)', /import\(\) requires exactly one string literal/],
+  ['import.meta.url', /import\.meta is not allowed/],
+  ['import /* location */ . /* property */ meta.url', /import\.meta is not allowed/],
+  ["import('unlisted-package')", /not a relative path inside src\/custom\/, astro:content, or a kit dependency/],
+]) {
+  test('Check refuses ' + expression, () => {
+    const result = checkScene('<script>\n  ' + expression + ';\n</script>');
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(CUSTOM_SCENE), result.stderr);
+    assert.match(result.stderr, message);
+  });
+}
+
+test('Check reports a three version requirement only once for each custom component', () => {
+  const result = checkScene([
+    '---',
+    "import { REVISION } from 'three';",
+    '---',
+    '<script>',
+    "  import('three/addons/loaders/SVGLoader.js');",
+    '</script>',
+  ].join('\n'), '0.6.0');
+  assert.equal(result.status, 1, result.stderr);
+  const findings = result.stderr.split('\n').filter((line) => line.includes('kitVersion 0.7.0 introduced'));
+  assert.deepEqual(findings, ['- ' + CUSTOM_SCENE + ' uses three, which kitVersion 0.7.0 introduced: run Upgrade']);
+});
+
+test('Check names an absolute address in a custom component script', () => {
+  const result = checkScene("<p>Don't load scripts across origins.</p>\n"
+    + '<script>\n  const script = document.createElement("script");\n'
+    + '  script.src = "https://cdn.example.com/x.js";\n  document.head.appendChild(script);\n</script>');
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stderr.includes(CUSTOM_SCENE), result.stderr);
+  assert.match(result.stderr, /<script> string "https:\/\/cdn\.example\.com\/x\.js"/);
+});
+
+test('Check reads the decoded value of script strings and strings inside template expressions', () => {
+  const result = checkScene([
+    '<script>',
+    '  const url = "\\x68ttp://example.com/asset";',
+    '  const image = `<img src="${"//example.com/image"}">`;',
+    '</script>',
+  ].join('\n'));
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /<script> string "http:\/\/example\.com\/asset"/);
+  assert.match(result.stderr, /<script> string "\/\/example\.com\/image"/);
+});
+
+for (const [name, hidden, message] of [
+  ['a computed import()', 'import(name);', /import\(\) requires exactly one string literal/],
+  ['import.meta', 'const here = import.meta.url;', /import\.meta is not allowed/],
+  ['a literal import() of an unlisted address', "import('https://cdn.example.com/three.js');", /not a relative path inside src\/custom\/, astro:content, or a kit dependency/],
+]) {
+  test('Check refuses ' + name + ' that a quote in a regular expression hides from its tokenizer', () => {
+    const result = checkScene(['<script>', '  const quote = /"/;', '  ' + hidden, '  const after = "";', '</script>'].join('\n'));
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(CUSTOM_SCENE), result.stderr);
+    assert.match(result.stderr, message);
+  });
+}
+
+test('Check admits addresses in script comments, SVG string content and JSON data scripts', () => {
+  const result = checkScene([
+    '<script>',
+    "  const svg = '<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>';",
+    '  // "https://cdn.example.com/x.js"',
+    '  /* "https://cdn.example.com/x.js" */',
+    '</script>',
+    '<script type=application/json>{"url":"https://example.com/data"}</script>',
+    '<script type="application/ld+json">{"@context":"https://schema.org"}</script>',
+    '<!-- <script>const url = "https://example.com/commented-out";</script> -->',
+  ].join('\n'));
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('Upgrade refuses ambiguous router before replacing any kit file', () => {

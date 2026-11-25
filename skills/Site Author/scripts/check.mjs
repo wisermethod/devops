@@ -13,9 +13,9 @@ import { assessRouter, refreshCommand } from "./router.mjs";
 import { currentKit, versionLine } from "./envelope.mjs";
 console.log(versionLine());
 
-const CHECK_VERSION = "0.6.0";
+const CHECK_VERSION = "0.7.0";
 const FUNCTION_VERSION = "0.5.0";
-const KNOWN_VERSIONS = ["0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.3.0", "0.4.0", "0.4.1", "0.4.2", "0.4.3", FUNCTION_VERSION, CHECK_VERSION];
+const KNOWN_VERSIONS = ["0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.3.0", "0.4.0", "0.4.1", "0.4.2", "0.4.3", FUNCTION_VERSION, "0.6.0", CHECK_VERSION];
 // feature, version introduced. A later release adds a row.
 const introduced = [
   { feature: "layout", version: "0.2.0" },
@@ -40,6 +40,7 @@ const introduced = [
   { feature: "public/files/", version: "0.4.2" },
   { feature: "a future pubDate", version: "0.4.3" },
   { feature: "LeadForm", version: "0.6.0" },
+  { feature: "three", version: "0.7.0" },
 ];
 
 const args = process.argv.slice(2);
@@ -1212,19 +1213,44 @@ function relToSite(file) {
 function isIdentChar(c) {
   return typeof c === "string" && /[A-Za-z0-9_$]/.test(c);
 }
-function skipJsString(code, i) {
+function skipJsComment(code, i) {
+  if (code[i] !== "/") return i;
+  if (code[i + 1] === "*") {
+    const end = code.indexOf("*/", i + 2);
+    return end === -1 ? code.length : end + 2;
+  }
+  if (code[i + 1] === "/") {
+    const end = code.slice(i + 2).search(/[\n\r\u2028\u2029]/);
+    return end === -1 ? code.length : i + 2 + end;
+  }
+  return i;
+}
+function skipJsTrivia(code, i) {
+  while (i < code.length) {
+    if (/\s/.test(code[i])) { i++; continue; }
+    const end = skipJsComment(code, i);
+    if (end === i) break;
+    i = end;
+  }
+  return i;
+}
+function skipJsString(code, i, onExpression) {
   const q = code[i];
   if (q !== '"' && q !== "'" && q !== "`") return i + 1;
   for (let j = i + 1; j < code.length; j++) {
     if (code[j] === "\\") { j++; continue; }
     if (q === "`" && code[j] === "$" && code[j + 1] === "{") {
       let depth = 1;
-      j += 2;
+      const start = j + 2;
+      j = start;
       for (; j < code.length && depth > 0; j++) {
         if (code[j] === '"' || code[j] === "'" || code[j] === "`") { j = skipJsString(code, j) - 1; continue; }
+        const commentEnd = skipJsComment(code, j);
+        if (commentEnd !== j) { j = commentEnd - 1; continue; }
         if (code[j] === "{") depth++;
         else if (code[j] === "}") depth--;
       }
+      onExpression?.(start, j - 1);
       j--;
       continue;
     }
@@ -1236,19 +1262,26 @@ function jsStringContents(code, i) {
   const end = skipJsString(code, i);
   return { value: code.slice(i + 1, Math.max(i + 1, end - 1)), end };
 }
-// import ... from '...', import '...', and import('...'). import.meta is not one of them.
+// A dynamic import must end immediately after its one literal specifier and any trivia.
 function readImportSpecifier(code, i) {
-  let j = i;
-  while (j < code.length && /\s/.test(code[j])) j++;
+  const j = skipJsTrivia(code, i);
   if (j >= code.length) return null;
+  if (code[j] === ".") {
+    const word = skipJsTrivia(code, j + 1);
+    return code.startsWith("meta", word) && !isIdentChar(code[word + 4])
+      ? { problem: "import.meta is not allowed in src/custom/", end: word + 4 }
+      : null;
+  }
   if (code[j] === "(") {
-    j++;
-    while (j < code.length && /\s/.test(code[j])) j++;
-    if (code[j] === "'" || code[j] === '"') {
-      const read = jsStringContents(code, j);
-      return { spec: read.value, end: read.end };
+    const start = skipJsTrivia(code, j + 1);
+    const quote = code[start];
+    if (quote === "'" || quote === '"' || quote === "`") {
+      let interpolated = false;
+      const end = skipJsString(code, start, () => { interpolated = true; });
+      const close = skipJsTrivia(code, end);
+      if (!interpolated && code[close] === ")") return { spec: code.slice(start + 1, end - 1), end: close + 1 };
     }
-    return { spec: null, raw: "import()", end: j };
+    return { problem: "import() requires exactly one string literal", end: start };
   }
   if (code[j] === "'" || code[j] === '"') {
     const read = jsStringContents(code, j);
@@ -1272,8 +1305,7 @@ function readImportSpecifier(code, i) {
     else if ((c === "}" || c === ")" || c === "]") && depth > 0) depth--;
     else if (depth === 0 && c === ";") return null;
     else if (depth === 0 && code.startsWith("from", k) && !isIdentChar(code[k - 1]) && !isIdentChar(code[k + 4])) {
-      let m = k + 4;
-      while (m < code.length && /\s/.test(code[m])) m++;
+      const m = skipJsTrivia(code, k + 4);
       if (code[m] === "'" || code[m] === '"') {
         const read = jsStringContents(code, m);
         return { spec: read.value, end: read.end };
@@ -1292,7 +1324,10 @@ function importSpecifiers(code) {
       continue;
     }
     const c = code[i];
-    if (c === '"' || c === "'" || c === "`") { i = skipJsString(code, i) - 1; continue; }
+    if (c === '"' || c === "'" || c === "`") {
+      i = skipJsString(code, i, (start, end) => found.push(...importSpecifiers(code.slice(start, end)))) - 1;
+      continue;
+    }
     if (c === "/" && code[i + 1] === "*") {
       const end = code.indexOf("*/", i + 2);
       i = end === -1 ? code.length : end + 1;
@@ -1304,7 +1339,6 @@ function importSpecifiers(code) {
       continue;
     }
     if (code.startsWith("import", i) && !isIdentChar(code[i - 1]) && !isIdentChar(code[i + 6])) {
-      if (code[i + 6] === ".") { i += 6; continue; }
       const spec = readImportSpecifier(code, i + 6);
       if (spec) found.push(spec);
       if (spec && spec.end > i) i = spec.end - 1;
@@ -1377,6 +1411,27 @@ function remoteAssetTags(code) {
   }
   return hits;
 }
+function customScripts(text) {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:-]*)(?=[\s/>])/gi;
+  const closingScript = /<\/script\s*>/gi;
+  // Astro frontmatter can contain strings that look like markup.
+  const front = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?^---[ \t]*(?:\r?\n|$)/m.exec(text);
+  if (front?.index === 0) tags.lastIndex = front[0].length;
+  const scripts = [];
+  for (let match; (match = tags.exec(text));) {
+    if (!match[1]) continue;
+    const tag = readTag(text, tags.lastIndex);
+    tags.lastIndex = tag.end + 1;
+    if (match[1].toLowerCase() !== "script" || tag.selfClosing) continue;
+    closingScript.lastIndex = tags.lastIndex;
+    const close = closingScript.exec(text);
+    if (!close) break;
+    const attrs = tagAttrs(text.slice(match.index, tag.end + 1));
+    scripts.push({ start: tag.end + 1, end: close.index, type: attrs.type });
+    tags.lastIndex = closingScript.lastIndex;
+  }
+  return scripts;
+}
 function staysInsideCustom(fromFile, spec) {
   if (spec.includes("\\") || spec.includes("\0")) return false;
   let pathname = spec;
@@ -1424,7 +1479,6 @@ function kitComponentNames() {
   return names;
 }
 function classifyImport(spec, fromFile, deps) {
-  if (spec === null) return 'import() is not a string literal';
   if (spec.includes("\\")) return `import "${spec}" uses an escape`;
   if (spec === "astro:content") return null;
   if (spec.startsWith("./") || spec.startsWith("../")) {
@@ -1433,6 +1487,37 @@ function classifyImport(spec, fromFile, deps) {
   const name = packageNameOf(spec);
   if (name && deps.has(name)) return null;
   return `import "${spec}" is not a relative path inside src/custom/, astro:content, or a kit dependency`;
+}
+function scriptAddresses(code) {
+  const hits = [];
+  for (let i = 0; i < code.length;) {
+    const commentEnd = skipJsComment(code, i);
+    if (commentEnd !== i) { i = commentEnd; continue; }
+    const quote = code[i];
+    if (quote !== "'" && quote !== '"' && quote !== "`") { i++; continue; }
+    let prefixEnd;
+    const end = skipJsString(code, i, (start, stop) => {
+      prefixEnd ??= start - 2;
+      hits.push(...scriptAddresses(code.slice(start, stop)));
+    });
+    const value = code.slice(i + 1, prefixEnd ?? end - 1).replace(
+      /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{1,2}|[4-7][0-7]?|[0-3])|(\r\n|[\s\S]))/g,
+      (escape, point, word, byte, octal, char) => {
+        if (point) {
+          const number = parseInt(point, 16);
+          return number <= 0x10ffff ? String.fromCodePoint(number) : escape;
+        }
+        if (word || byte) return String.fromCharCode(parseInt(word ?? byte, 16));
+        if (octal) return String.fromCharCode(parseInt(octal, 8));
+        if (/[\n\r\u2028\u2029]/.test(char)) return "";
+        const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+        return controls[char] ?? char;
+      },
+    );
+    if (isAbsoluteAddress(value)) hits.push(value);
+    i = end;
+  }
+  return hits;
 }
 function cssImportsAndUrls(css) {
   const s = stripComments(css);
@@ -1494,15 +1579,41 @@ function checkCustomAstro(file, deps) {
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch (error) { fail(`cannot read ${relToSite(file)}: ${error.code ?? error.message}`); return; }
   const where = relToSite(file);
-  // Only static imports can be read before the build runs, so a dynamic import or import.meta, however spaced or commented, is refused.
-  if (/\bimport\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*(?:\(|\.\s*meta\b)/.test(text)) fail(`${where}: a dynamic import() or import.meta is not allowed in src/custom/; use a static import`);
   for (const m of text.matchAll(/<(script|link)\b[^>]*?\b(src|href)\s*=\s*\{/gi)) fail(`${where}: <${m[1].toLowerCase()} ${m[2].toLowerCase()}={...}> is an address check cannot read; write it as a quoted path on this site`);
   if (/\bid\s*=\s*(?:"content"|'content'|\{\s*["'`]content["'`]\s*\})/.test(text)) fail(`${where}: id="content" is the kit's skip-link target and belongs to the frame`);
   for (const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) checkSiteCss(m[1], `${where} <style>`);
-  for (const found of importSpecifiers(text)) {
-    const problem = classifyImport(found.spec, file, deps);
-    if (problem) fail(`${where}: ${problem}`);
+  const outsideScripts = [];
+  const imports = [];
+  let offset = 0;
+  for (const { start, end, type } of customScripts(text)) {
+    const body = text.slice(start, end);
+    outsideScripts.push(text.slice(offset, start));
+    offset = end;
+    if (/^application\/(?:ld\+)?json$/i.test(type ?? "")) continue;
+    imports.push(...importSpecifiers(body));
+    for (const value of scriptAddresses(body)) fail(`${where}: <script> string ${JSON.stringify(value)} must not use an absolute http:, https: or // address`);
   }
+  outsideScripts.push(text.slice(offset));
+  imports.push(...importSpecifiers(outsideScripts.join("\n")));
+  if (imports.some(({ spec }) => spec !== undefined && packageNameOf(spec) === "three")) tooOld("three", where);
+  const problems = new Set();
+  for (const found of imports) {
+    const problem = found.problem ?? classifyImport(found.spec, file, deps);
+    if (problem) problems.add(problem);
+  }
+  // A backstop that does not depend on the tokenizer above, which does not read regular-expression literals:
+  // every import.meta fails, and every import( must be one plain string literal that classifies as a static import would.
+  // Text that only looks like either, in a comment or a string, fails too, as it did before 0.7.0.
+  const gap = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+  if (new RegExp(String.raw`\bimport${gap}\.${gap}meta\b`).test(text)) problems.add("import.meta is not allowed in src/custom/");
+  const literal = new RegExp(String.raw`^${gap}\(${gap}(?:"([^"\\\n$]*)"|'([^'\\\n$]*)'|\x60([^\x60\\$]*)\x60)${gap}\)`);
+  for (const m of text.matchAll(new RegExp(String.raw`\bimport${gap}\(`, "g"))) {
+    const read = literal.exec(text.slice(m.index + "import".length));
+    if (!read) { problems.add("import() requires exactly one string literal"); continue; }
+    const problem = classifyImport(read[1] ?? read[2] ?? read[3], file, deps);
+    if (problem) problems.add(problem);
+  }
+  for (const problem of problems) fail(`${where}: ${problem}`);
   for (const hit of remoteAssetTags(text)) {
     const tag = hit.name === "script" ? "script src" : "link href";
     fail(`${where}: <${tag}="${hit.value}"> must not load an absolute http:, https: or // address`);

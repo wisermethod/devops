@@ -3,11 +3,10 @@ name: App People
 type: skill
 category: operations
 description: Add or remove one email on a Wiser app's Cloudflare Access sign-in list, or report where that list and the app's People list differ
-version: 0.2.0
+version: 0.3.0
 gaps:
   - admitting a person to sign-in from inside a Wiser app's People screen
   - giving or changing a person's role in a Wiser app
-  - reading a Wiser app's People list without a connection to that app
   - changing a sign-in list without a Cloudflare connection able to edit Access
   - a sign-in list that admits people by anything other than explicit email rules
   - more than 50 emails on one sign-in list
@@ -34,7 +33,7 @@ Wrap the ask in `<request>`, the owning root's applicable install record in `<in
 
 ## Steps
 
-In every step, a gateway status that Stops hands off, from any call, goes to Stops before any stop sentence the step names.
+In every step, a Cloudflare gateway status that Stops hands off goes to Stops before any stop sentence the step names.
 
 ### 1. Identify the app and action
 
@@ -59,7 +58,13 @@ Comparison goes to Step 3. A change goes to Step 4.
 
 ### 3. Read and compare People
 
-**Where does the People list come from?** Where the selected app has a Wiser connection with a published People read, use it. For Wiser CRM, use the connected agent's `GET /api/wiser/people` as documented under **People and roles** in the app's `agent.md`. Read `people[]` from the response, taking `email`, `role` (or `null`) and `first_owner: true`. `you: "agent"` identifies the caller. If there is no usable connection or the read fails, use the complete People screen already supplied for this app and request. If none was supplied, use **Paste People** and wait for the member's copy. For Wiser CRM, read each row's Email and Role cells, mark the row labelled `First owner` and give rows under `Waiting for a role` a null role. Ignore headings, controls and Added by cells as sources of people. App People makes no People API writes.
+**Where does the People list come from?** Use this read here, for the first owner in Step 4 and after adding in Step 6. Use the selected CRM's connection label from its record in `<install>` or from the member. Never guess a label.
+
+- **Can this CRM be read through a connection?** For another app or a CRM without a known label, take the no-connection fallback for this step. If the record and the member give different labels, use **CRM connection unverified** with “the install record and your request name different connection labels” and take the fallback for a failed read. Otherwise call `wiser-crm.records.instance` with `input: {}` and the install's `label` beside `input`, per `wiser/connectors/wiser-crm/CONNECTOR.md` **Several installs**.
+- **Did the selected CRM answer as the agent?** When `instance` equals the label and `caller` is `agent`, call `wiser-crm.people.list` with `input: {}` and the same `label` beside `input`. If the instance check fails for any reason other than no connection, use **CRM connection unverified** and take the fallback for a failed read. Give “the CRM returned a name that differs from the connection label” for an instance mismatch, “the CRM did not identify the caller as its agent” for a matching instance with another caller, or “the instance check did not return the CRM's identity” for any other failed check.
+- **What did the gateway return?** A successful People answer supplies `people[]`, with `email`, `role` (or `null`) and `first_owner: true`. `you: "agent"` identifies the caller. From either call, `needs_connect` or a report of no `wiser-crm` connection for that label means no connection, so take the fallback for this step. You may use **Connect CRM later** to offer `wiser/skills/Connect Account/` for `wiser-crm`, module `people`, with that label and `wiser/connectors/wiser-crm/auth.md` in its own turn. Continue the fallback without waiting for a connection. Any other refusal means the read fails, so take the fallback for this step.
+
+For a comparison with no usable connection or a failed read, use the complete People screen already supplied for this app and request. If none was supplied, use **Paste People** and wait for the member's copy. For Wiser CRM, read each row's Email and Role cells, mark the row labelled `First owner` and give rows under `Waiting for a role` a null role. Ignore headings, controls and Added by cells as sources of people. App People makes no People API writes.
 
 **Is the snapshot usable?** Require readable email and role data for every row, a complete list for the selected app and one identifiable first owner. Treat the first owner's role as Owner. Collapse duplicate rows only if their role and first-owner flag agree after lowercasing emails. An incomplete or contradictory snapshot gets **Paste People** if no paste has been requested. If the requested paste remains unusable, use **List unreadable** and stop. After waiting for a paste for a comparison, run Step 2 again before comparing.
 
@@ -71,7 +76,7 @@ Comparison goes to Step 3. A change goes to Step 4.
 
 ### 4. Establish the reach and gate the change
 
-For a removal, first know the first owner, taking only the email address from whatever holds it. Where the app has a connection, read its People list and take the row marked as first owner, since that list is built from the live install. With no connection: the install record names a first owner, use it; it names none, use a People list already pasted for this request, or else **Paste People** and wait. A connection's list or a paste that names no first owner: use **List unreadable** and stop. Compare every email in this paragraph without case. The removal names the first owner: use **First owner protected** and stop. It names the requester's own email, from the request or the install record: use **Own email** and stop. The sign-in list's distinct emails are only the one being removed: use **Last email** and stop, with no gate and no call, since the connector refuses that removal. A refusal is never a reason to remove the first owner.
+For a removal, first know the first owner, taking only the email address from whatever holds it. Use Step 3's connection read and take the row marked as first owner if it returns a list. With no connection, use the first owner in the install record if it names one. For a failed read, or for no connection and no recorded first owner, use a People list already pasted for this request, or use **Paste People** and wait. A connection's list or a paste that names no first owner: use **List unreadable** and stop. Compare every email in this paragraph without case. The removal names the first owner: use **First owner protected** and stop. It names the requester's own email, from the request or the install record: use **Own email** and stop. The sign-in list's distinct emails are only the one being removed: use **Last email** and stop, with no gate and no call, since the connector refuses that removal. A refusal is never a reason to remove the first owner.
 
 Call `cloudflare.zones.list_access_apps` with `{ account_id }` and no hostname. In each raw `result` row, read the link ids from `policies`: an entry is a policy id string or an object with `id`. `policy_ids` is the output of `get_app`. Require the selected application to occur once and still carry the selected policy. For every row carrying that policy, take the hostname from `domain`, every `self_hosted_domains` entry and each `destinations[].uri`. Use the connector's host extraction in `CONNECTOR.md`, including the code's stripping of scheme and port. Deduplicate hostnames, sort them and omit the primary hostname from the other-hostname list.
 
@@ -98,13 +103,13 @@ Which result came back?
 - `success: true` for the selected `policy_id` with valid `before` and `after` and a Boolean `changed`: check that `after` contains the added email or lacks the removed email, without case. Also check that the target's presence changed when `changed` is true, and the before and after sets match when false. If these checks fail, treat the result as unverified.
 - A verified `changed: false`: use **Already admitted** or **Already absent**, according to the action.
 - A verified removal with `changed: true`: use **After removing**.
-- A verified add with `changed: true`: read the app's People list through the connection where the app has one, or use a People list the member already pasted for this request; never ask for a paste here. A usable list shows a role: use **After adding, role set** with that role's display label (Owner, Member, Viewer in Wiser CRM). It shows the email absent or with no role: use **After adding, no role**. No usable list: use **Role unknown**. Do not infer a blank role from an unavailable list.
+- A verified add with `changed: true`: use Step 3's connection read. With no usable connection or a failed read, use a People list the member already pasted for this request. Never ask for a paste here. A usable list shows a role: use **After adding, role set** with that role's display label (Owner, Member, Viewer in Wiser CRM). It shows the email absent or with no role: use **After adding, no role**. No usable list: use **Role unknown**. Do not infer a blank role from an unavailable list.
 - `invalid_arguments` on `remove` with reason `The last staff email cannot be removed.`: use **Last email**. Claim no change and stop.
 - Any other refusal, unexpected result or unverified read-back: a hand-off in Stops applies, take it. Otherwise read `list_staff` once to establish whether the target can sign in now, without automatically retrying the write, and use **Not confirmed** with the ending that read shows. A confirmed call has the connector's concurrent-edit limit in `CONNECTOR.md`.
 
 ## Stops
 
-Does the gateway return `needs_connect`, or is the selected Cloudflare module unconnected? Hand off to `wiser/skills/Connect Account/` with `<connect_request>` for `cloudflare` and that module and `<auth_guide>` for `wiser/connectors/cloudflare/auth.md`. A `vendor_error` with `http_status: 403` on either module goes first to `wiser/connectors/cloudflare/CONNECTOR.md` **Troubleshooting**, then to `wiser/skills/Connection Troubleshooter/` with `<status_object>`. Does the gateway answer `needs_connector`, or a status naming a connection label it cannot choose? Hand off to `wiser/skills/Connection Troubleshooter/` with `<status_object>`. The skill needs a release of the Cloudflare connector that declares `access.list_staff` and whose `access.get_app` returns `policies`. Restart the original step after the hand-off resolves. Every other connector refusal stops: from a read in Step 2, as that step says; from the account listing in Step 4 or Step 5, with **Reach unknown**; from a write, as Step 6 says.
+Does the gateway return `needs_connect`, or is the selected Cloudflare module unconnected? Hand off to `wiser/skills/Connect Account/` with `<connect_request>` for `cloudflare` and that module and `<auth_guide>` for `wiser/connectors/cloudflare/auth.md`. A `vendor_error` with `http_status: 403` on either module goes first to `wiser/connectors/cloudflare/CONNECTOR.md` **Troubleshooting**, then to `wiser/skills/Connection Troubleshooter/` with `<status_object>`. Does the gateway answer `needs_connector`, or a status naming a connection label it cannot choose? Hand off to `wiser/skills/Connection Troubleshooter/` with `<status_object>`. The skill needs a release of the Cloudflare connector that declares `access.list_staff` and whose `access.get_app` returns `policies`. Restart the original step after the hand-off resolves. Reading People through a connection needs a `wiser` release carrying the `wiser-crm` connector; without it, use the paste fallback for the current step. Every other Cloudflare refusal stops: from a read in Step 2, as that step says; from the account listing in Step 4 or Step 5, with **Reach unknown**; from a write, as Step 6 says.
 
 ## Member wording
 
@@ -201,6 +206,14 @@ Use only these quoted lines for App People prose. The member's own data fills th
 **First owner off list**
 
 > The first owner, <first_owner_email>, is not on the sign-in list. Add them now?
+
+**Connect CRM later**
+
+> You can connect this CRM later so I can read its People list.
+
+**CRM connection unverified**
+
+> I couldn't verify the CRM connection because <reason>.
 
 **Paste People**
 

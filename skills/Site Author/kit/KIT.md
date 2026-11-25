@@ -226,6 +226,8 @@ The folder may hold only:
 - `custom.css`, loaded after the kit's layers
 - `components/<Name>.astro`, placed in an `.mdx` page by its file name, the same way a kit component is. `<Name>` starts with a capital letter and holds only letters and digits, and is not the name of a kit component. The kit's own components take precedence on a clash, and `check` fails that name
 
+A component may render `<slot />`, and the children a page places inside it are that page's content, written in its `.mdx` and counted by the page's `<h1>` rule.
+
 Anything else fails `check`, and `check` names it: another file, another folder, a nested folder under `components/`, or a symbolic link.
 
 `Header.astro` receives `nav` (the `kit.json` `nav` array, or the kit's default links when `nav` is absent, the same links the kit's header computes), `siteName` (the brand label the kit computes), `brand` (`layout.header.brand`, or absent when the site sets none), and `path` (the page's public path, the one the canonical uses). `Footer.astro` receives `footer` (the `kit.json` `footer` array, or an empty array), `siteName`, and `path`. These props are the folder's contract. The skip link, the `<head>` and everything in it, `<main id="content">` and the layout's own `<h1>` stay the kit's markup, whatever markup the folder writes. A script the folder adds runs in the visitor's browser, where `check` cannot follow it; what a script does is judged at the Creative Director's gate before it is filed and at Site Publisher Job 2 before publish. `check --built` reads the built markup of every page, so a header or component that adds a second `<h1>` or drops a head slot fails there.

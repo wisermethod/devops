@@ -16,6 +16,14 @@ console.log(versionLine());
 const CHECK_VERSION = "0.7.0";
 const FUNCTION_VERSION = "0.5.0";
 const KNOWN_VERSIONS = ["0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.3.0", "0.4.0", "0.4.1", "0.4.2", "0.4.3", FUNCTION_VERSION, "0.6.0", CHECK_VERSION];
+const RAW_TEXT = new Set(["script", "style", "textarea", "title"]);
+const JS_UNICODE_ESCAPE = String.raw`\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})`;
+const JS_IDENTIFIER_SOURCE = String.raw`(?:[$_\p{ID_Start}]|${JS_UNICODE_ESCAPE})(?:[$\p{ID_Continue}\u200c\u200d]|${JS_UNICODE_ESCAPE})*`;
+const JS_IDENTIFIER = new RegExp(JS_IDENTIFIER_SOURCE, "uy");
+const JS_REGEX_AFTER = new Set("return typeof instanceof in of new delete void throw case do else yield await".split(" "));
+const JS_COMMENT = String.raw`\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*[\n\r\u2028\u2029]`;
+const JS_GAP = String.raw`(?:\s|${JS_COMMENT})*`;
+const STATIC_IMPORT = staticImportPattern();
 // feature, version introduced. A later release adds a row.
 const introduced = [
   { feature: "layout", version: "0.2.0" },
@@ -1085,17 +1093,17 @@ if (!llms) fail("missing src/pages/llms.txt.js (generated from kit.json, not a s
 // a <template> whose contents are their own scope, and SVG and MathML, where <a/> opens nothing, CDATA is text, and an HTML element
 // such as <div> or a <foreignObject> returns to HTML. In HTML a trailing slash does not close <a>, and <![CDATA[ is a comment to the next >.
 // It is not a full HTML parser; it reads what a site's content builds to.
-const RAW_TEXT = new Set(["script", "style", "textarea", "title"]);
 const FOREIGN = new Set(["svg", "math"]);
 const HTML_INSIDE_FOREIGN = new Set(["foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml"]);
 const BREAKOUT = new Set(["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"]);
 // From just after a tag's name to its closing >, reading attributes as HTML does, so a / inside an unquoted value is that value's.
-function readTag(html, k) {
+function readTag(html, k, astro = false) {
   while (k < html.length) {
     const c = html[k];
     if (c === ">") return { end: k, selfClosing: false };
     if (c === "/") { if (html[k + 1] === ">") return { end: k + 1, selfClosing: true }; k++; continue; }
     if (/\s/.test(c)) { k++; continue; }
+    if (astro && c === "{") { k = skipJsBraces(html, k); continue; }
     k++;
     while (k < html.length && !/[\s/>=]/.test(html[k])) k++;
     while (k < html.length && /\s/.test(html[k])) k++;
@@ -1104,6 +1112,7 @@ function readTag(html, k) {
     while (k < html.length && /\s/.test(html[k])) k++;
     const q = html[k];
     if (q === '"' || q === "'") { const e = html.indexOf(q, k + 1); k = e === -1 ? html.length : e + 1; }
+    else if (astro && q === "{") k = skipJsBraces(html, k);
     else while (k < html.length && !/[\s>]/.test(html[k])) k++;
   }
   return { end: html.length, selfClosing: false };
@@ -1234,28 +1243,89 @@ function skipJsTrivia(code, i) {
   }
   return i;
 }
-function skipJsString(code, i, onExpression) {
+function decodeJsIdentifier(word) {
+  return word.replace(new RegExp(JS_UNICODE_ESCAPE, "g"), (escape) => {
+    const number = parseInt(escape[2] === "{" ? escape.slice(3, -1) : escape.slice(2), 16);
+    return number <= 0x10ffff ? String.fromCodePoint(number) : escape;
+  });
+}
+function skipJsRegex(code, i) {
+  let inClass = false;
+  for (let j = i + 1; j < code.length; j++) {
+    const c = code[j];
+    if (/[\n\r\u2028\u2029]/.test(c)) break;
+    if (c === "\\") { j++; continue; }
+    if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) {
+      while (/[A-Za-z]/.test(code[j + 1] ?? "")) j++;
+      return j + 1;
+    }
+  }
+  return i;
+}
+function* jsTokens(code, start = 0, { markup = false, onExpression, onPiece } = {}) {
+  let regexAllowed = true;
+  let previous;
+  for (let i = start; i < code.length;) {
+    const c = code[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (markup && code.startsWith("<!--", i)) {
+      const close = code.indexOf("-->", i + 4);
+      i = close === -1 ? code.length : close + 3;
+      continue;
+    }
+    const commentEnd = markup && code[i - 1] === ":" && code[i + 1] === "/" ? i : skipJsComment(code, i);
+    if (commentEnd !== i) { i = commentEnd; continue; }
+    const begin = i;
+    const regexEnd = !markup && c === "/" && regexAllowed ? skipJsRegex(code, i) : i;
+    let value;
+    if (c === '"' || c === "'" || c === "`") {
+      i = skipJsString(code, i, onExpression, onPiece);
+    } else if (regexEnd !== i) {
+      i = regexEnd;
+    } else {
+      JS_IDENTIFIER.lastIndex = i;
+      const word = JS_IDENTIFIER.exec(code);
+      value = word?.[0] ?? c;
+      if ((c === "+" || c === "-") && code[i + 1] === c) value += c;
+      i += value.length;
+    }
+    regexAllowed = (previous !== "." && JS_REGEX_AFTER.has(value))
+      || (value?.length === 1 && "(,=:[!&|?{};+-*%<>~^".includes(value));
+    previous = value;
+    yield { start: begin, end: i, value };
+  }
+}
+function skipJsBraces(code, i) {
+  let depth = 1;
+  for (const token of jsTokens(code, i + 1)) {
+    if (token.value === "{") depth++;
+    else if (token.value === "}" && --depth === 0) return token.end;
+  }
+  return code.length;
+}
+function skipJsString(code, i, onExpression, onPiece) {
   const q = code[i];
   if (q !== '"' && q !== "'" && q !== "`") return i + 1;
+  let piece = i + 1;
   for (let j = i + 1; j < code.length; j++) {
     if (code[j] === "\\") { j++; continue; }
     if (q === "`" && code[j] === "$" && code[j + 1] === "{") {
-      let depth = 1;
+      onPiece?.(piece, j);
       const start = j + 2;
-      j = start;
-      for (; j < code.length && depth > 0; j++) {
-        if (code[j] === '"' || code[j] === "'" || code[j] === "`") { j = skipJsString(code, j) - 1; continue; }
-        const commentEnd = skipJsComment(code, j);
-        if (commentEnd !== j) { j = commentEnd - 1; continue; }
-        if (code[j] === "{") depth++;
-        else if (code[j] === "}") depth--;
-      }
-      onExpression?.(start, j - 1);
-      j--;
+      const end = skipJsBraces(code, j + 1);
+      onExpression?.(start, end - 1);
+      piece = end;
+      j = end - 1;
       continue;
     }
-    if (code[j] === q) return j + 1;
+    if (code[j] === q) {
+      onPiece?.(piece, j);
+      return j + 1;
+    }
   }
+  onPiece?.(piece, code.length);
   return code.length;
 }
 function jsStringContents(code, i) {
@@ -1267,9 +1337,10 @@ function readImportSpecifier(code, i) {
   const j = skipJsTrivia(code, i);
   if (j >= code.length) return null;
   if (code[j] === ".") {
-    const word = skipJsTrivia(code, j + 1);
-    return code.startsWith("meta", word) && !isIdentChar(code[word + 4])
-      ? { problem: "import.meta is not allowed in src/custom/", end: word + 4 }
+    JS_IDENTIFIER.lastIndex = skipJsTrivia(code, j + 1);
+    const word = JS_IDENTIFIER.exec(code);
+    return word && decodeJsIdentifier(word[0]) === "meta"
+      ? { problem: "import.meta is not allowed in src/custom/", end: JS_IDENTIFIER.lastIndex }
       : null;
   }
   if (code[j] === "(") {
@@ -1288,24 +1359,12 @@ function readImportSpecifier(code, i) {
     return { spec: read.value, end: read.end };
   }
   let depth = 0;
-  for (let k = j; k < code.length; k++) {
-    const c = code[k];
-    if (c === "'" || c === '"' || c === "`") { k = skipJsString(code, k) - 1; continue; }
-    if (c === "/" && code[k + 1] === "*") {
-      const end = code.indexOf("*/", k + 2);
-      k = end === -1 ? code.length : end + 1;
-      continue;
-    }
-    if (c === "/" && code[k + 1] === "/" && code[k - 1] !== ":") {
-      const end = code.indexOf("\n", k + 2);
-      k = end === -1 ? code.length : end;
-      continue;
-    }
+  for (const { value: c, end } of jsTokens(code, j)) {
     if (c === "{" || c === "(" || c === "[") depth++;
     else if ((c === "}" || c === ")" || c === "]") && depth > 0) depth--;
     else if (depth === 0 && c === ";") return null;
-    else if (depth === 0 && code.startsWith("from", k) && !isIdentChar(code[k - 1]) && !isIdentChar(code[k + 4])) {
-      const m = skipJsTrivia(code, k + 4);
+    else if (depth === 0 && c === "from") {
+      const m = skipJsTrivia(code, end);
       if (code[m] === "'" || code[m] === '"') {
         const read = jsStringContents(code, m);
         return { spec: read.value, end: read.end };
@@ -1315,38 +1374,20 @@ function readImportSpecifier(code, i) {
   }
   return null;
 }
-function importSpecifiers(code) {
+function importSpecifiers(code, markup = false) {
   const found = [];
-  for (let i = 0; i < code.length; i++) {
-    if (code.startsWith("<!--", i)) {
-      const end = code.indexOf("-->", i + 4);
-      i = end === -1 ? code.length : end + 2;
-      continue;
-    }
-    const c = code[i];
-    if (c === '"' || c === "'" || c === "`") {
-      i = skipJsString(code, i, (start, end) => found.push(...importSpecifiers(code.slice(start, end)))) - 1;
-      continue;
-    }
-    if (c === "/" && code[i + 1] === "*") {
-      const end = code.indexOf("*/", i + 2);
-      i = end === -1 ? code.length : end + 1;
-      continue;
-    }
-    if (c === "/" && code[i + 1] === "/" && code[i - 1] !== ":") {
-      const end = code.indexOf("\n", i + 2);
-      i = end === -1 ? code.length : end;
-      continue;
-    }
-    if (code.startsWith("import", i) && !isIdentChar(code[i - 1]) && !isIdentChar(code[i + 6])) {
-      const spec = readImportSpecifier(code, i + 6);
-      if (spec) found.push(spec);
-      if (spec && spec.end > i) i = spec.end - 1;
-    }
+  let offset = 0;
+  const onExpression = (start, end) => found.push(...importSpecifiers(code.slice(start, end)));
+  for (const token of jsTokens(code, 0, { markup, onExpression })) {
+    if (token.start < offset || token.value !== "import") continue;
+    const spec = readImportSpecifier(code, token.end);
+    if (!spec) continue;
+    found.push(spec);
+    offset = spec.end;
   }
   return found;
 }
-function tagAttrs(tag) {
+function tagAttrs(tag, astro = false) {
   const attrs = {};
   const open = /^<\/?([A-Za-z][A-Za-z0-9:-]*)/.exec(tag);
   if (!open) return attrs;
@@ -1354,6 +1395,7 @@ function tagAttrs(tag) {
   while (i < tag.length) {
     while (i < tag.length && /[\s/]/.test(tag[i])) i++;
     if (i >= tag.length || tag[i] === ">") break;
+    if (astro && tag[i] === "{") { i = skipJsBraces(tag, i); continue; }
     const name = /^[A-Za-z_:][-\w:.]*/.exec(tag.slice(i));
     if (!name) { i++; continue; }
     const key = name[0].toLowerCase();
@@ -1367,6 +1409,10 @@ function tagAttrs(tag) {
       const end = tag.indexOf(q, i + 1);
       attrs[key] = tag.slice(i + 1, end === -1 ? tag.length : end);
       i = end === -1 ? tag.length : end + 1;
+    } else if (astro && q === "{") {
+      const end = skipJsBraces(tag, i);
+      attrs[key] = tag.slice(i, end);
+      i = end;
     } else {
       const start = i;
       while (i < tag.length && !/[\s>]/.test(tag[i])) i++;
@@ -1411,26 +1457,29 @@ function remoteAssetTags(code) {
   }
   return hits;
 }
-function customScripts(text) {
+function* customScripts(text, start) {
   const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:-]*)(?=[\s/>])/gi;
-  const closingScript = /<\/script\s*>/gi;
-  // Astro frontmatter can contain strings that look like markup.
-  const front = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?^---[ \t]*(?:\r?\n|$)/m.exec(text);
-  if (front?.index === 0) tags.lastIndex = front[0].length;
-  const scripts = [];
+  tags.lastIndex = start;
   for (let match; (match = tags.exec(text));) {
     if (!match[1]) continue;
-    const tag = readTag(text, tags.lastIndex);
+    const name = match[1].toLowerCase();
+    const tag = readTag(text, tags.lastIndex, true);
     tags.lastIndex = tag.end + 1;
-    if (match[1].toLowerCase() !== "script" || tag.selfClosing) continue;
-    closingScript.lastIndex = tags.lastIndex;
-    const close = closingScript.exec(text);
-    if (!close) break;
-    const attrs = tagAttrs(text.slice(match.index, tag.end + 1));
-    scripts.push({ start: tag.end + 1, end: close.index, type: attrs.type });
-    tags.lastIndex = closingScript.lastIndex;
+    if (!RAW_TEXT.has(name)) continue;
+    const bodyStart = tags.lastIndex;
+    let bodyEnd = bodyStart;
+    if (!tag.selfClosing) {
+      const closingTag = new RegExp(`</${name}\\s*>`, "gi");
+      closingTag.lastIndex = bodyStart;
+      const close = closingTag.exec(text);
+      bodyEnd = close?.index ?? text.length;
+      tags.lastIndex = close ? closingTag.lastIndex : text.length;
+    }
+    if (name === "script") {
+      const attrs = tagAttrs(text.slice(match.index, tag.end + 1), true);
+      yield { start: bodyStart, end: bodyEnd, attrs };
+    }
   }
-  return scripts;
 }
 function staysInsideCustom(fromFile, spec) {
   if (spec.includes("\\") || spec.includes("\0")) return false;
@@ -1490,17 +1539,8 @@ function classifyImport(spec, fromFile, deps) {
 }
 function scriptAddresses(code) {
   const hits = [];
-  for (let i = 0; i < code.length;) {
-    const commentEnd = skipJsComment(code, i);
-    if (commentEnd !== i) { i = commentEnd; continue; }
-    const quote = code[i];
-    if (quote !== "'" && quote !== '"' && quote !== "`") { i++; continue; }
-    let prefixEnd;
-    const end = skipJsString(code, i, (start, stop) => {
-      prefixEnd ??= start - 2;
-      hits.push(...scriptAddresses(code.slice(start, stop)));
-    });
-    const value = code.slice(i + 1, prefixEnd ?? end - 1).replace(
+  const onPiece = (start, end) => {
+    const value = code.slice(start, end).replace(
       /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{1,2}|[4-7][0-7]?|[0-3])|(\r\n|[\s\S]))/g,
       (escape, point, word, byte, octal, char) => {
         if (point) {
@@ -1515,7 +1555,10 @@ function scriptAddresses(code) {
       },
     );
     if (isAbsoluteAddress(value)) hits.push(value);
-    i = end;
+  };
+  const onExpression = (start, end) => hits.push(...scriptAddresses(code.slice(start, end)));
+  for (const token of jsTokens(code, 0, { onPiece, onExpression })) {
+    // The callbacks inspect the string literals and their interpolations.
   }
   return hits;
 }
@@ -1575,6 +1618,21 @@ function checkSiteCss(css, where) {
   if (escaped || bare.includes("\\")) fail(`${where} uses a CSS escape outside a string; write it plainly so check can read it`);
   if (/\.skip-link\b|#content\b/.test(bare)) fail(`${where} styles the kit's skip link or its #content target, which belong to the frame`);
 }
+function staticImportPattern() {
+  const quoted = String.raw`"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'`;
+  const name = JS_IDENTIFIER_SOURCE;
+  const namespace = `\\*${JS_GAP}as\\b${JS_GAP}${name}`;
+  const named = String.raw`\{(?:${quoted}|${JS_UNICODE_ESCAPE}|${JS_COMMENT}|(?!\/[/*])[^}"'\\])*\}`;
+  const bindings = `(?:${namespace}|${named})`;
+  const importClause = `(?:${name}(?:${JS_GAP},${JS_GAP}${bindings})?|${bindings})`;
+  const exportClause = `(?:${bindings}|\\*)`;
+  const from = `${JS_GAP}\\bfrom\\b${JS_GAP}(${quoted})`;
+  const type = `(?:type\\b${JS_GAP})?`;
+  // Look ahead from each keyword so a matched clause cannot hide another keyword in a comment.
+  const importPattern = `import\\b(?=${JS_GAP}(?:(${quoted})|${type}${importClause}${from}))`;
+  const exportPattern = `export\\b(?=${JS_GAP}${type}${exportClause}${from})`;
+  return new RegExp(`(?<![$\\p{ID_Continue}])(?:${importPattern}|${exportPattern})`, "gu");
+}
 function checkCustomAstro(file, deps) {
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch (error) { fail(`cannot read ${relToSite(file)}: ${error.code ?? error.message}`); return; }
@@ -1582,37 +1640,56 @@ function checkCustomAstro(file, deps) {
   for (const m of text.matchAll(/<(script|link)\b[^>]*?\b(src|href)\s*=\s*\{/gi)) fail(`${where}: <${m[1].toLowerCase()} ${m[2].toLowerCase()}={...}> is an address check cannot read; write it as a quoted path on this site`);
   if (/\bid\s*=\s*(?:"content"|'content'|\{\s*["'`]content["'`]\s*\})/.test(text)) fail(`${where}: id="content" is the kit's skip-link target and belongs to the frame`);
   for (const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) checkSiteCss(m[1], `${where} <style>`);
-  const outsideScripts = [];
-  const imports = [];
-  let offset = 0;
-  for (const { start, end, type } of customScripts(text)) {
-    const body = text.slice(start, end);
-    outsideScripts.push(text.slice(offset, start));
-    offset = end;
-    if (/^application\/(?:ld\+)?json$/i.test(type ?? "")) continue;
-    imports.push(...importSpecifiers(body));
-    for (const value of scriptAddresses(body)) fail(`${where}: <script> string ${JSON.stringify(value)} must not use an absolute http:, https: or // address`);
-  }
-  outsideScripts.push(text.slice(offset));
-  imports.push(...importSpecifiers(outsideScripts.join("\n")));
-  if (imports.some(({ spec }) => spec !== undefined && packageNameOf(spec) === "three")) tooOld("three", where);
   const problems = new Set();
-  for (const found of imports) {
-    const problem = found.problem ?? classifyImport(found.spec, file, deps);
+  let importsThree = false;
+  const recordImport = (spec) => {
+    if (packageNameOf(spec) === "three") importsThree = true;
+    const problem = classifyImport(spec, file, deps);
     if (problem) problems.add(problem);
+  };
+  const scanImports = (code, markup = false) => {
+    for (const found of importSpecifiers(code, markup)) {
+      if (found.problem) problems.add(found.problem);
+      else recordImport(found.spec);
+    }
+    if (!markup) {
+      for (const match of code.matchAll(STATIC_IMPORT)) recordImport((match[1] ?? match[2] ?? match[3]).slice(1, -1));
+    }
+  };
+  const front = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(text);
+  let offset = 0;
+  if (front?.index === 0) {
+    scanImports(front[1]);
+    offset = front[0].length;
   }
-  // A backstop that does not depend on the tokenizer above, which does not read regular-expression literals:
-  // every import.meta fails, and every import( must be one plain string literal that classifies as a static import would.
-  // Text that only looks like either, in a comment or a string, fails too, as it did before 0.7.0.
-  const gap = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
-  if (new RegExp(String.raw`\bimport${gap}\.${gap}meta\b`).test(text)) problems.add("import.meta is not allowed in src/custom/");
+  const markup = [];
+  for (const { start, end, attrs } of customScripts(text, offset)) {
+    const body = text.slice(start, end);
+    markup.push(text.slice(offset, start));
+    offset = end;
+    for (const directive of ["define:vars", "set:html", "set:text"]) {
+      if (Object.hasOwn(attrs, directive)) problems.add(`<script> uses ${directive}, a channel check cannot read`);
+    }
+    if (/^application\/(?:ld\+)?json$/i.test(attrs.type ?? "")) continue;
+    scanImports(body);
+    for (const value of scriptAddresses(body)) problems.add(`<script> string ${JSON.stringify(value)} must not use an absolute http:, https: or // address`);
+  }
+  markup.push(text.slice(offset));
+  scanImports(markup.join("\n"), true);
+  // Keep the independent backstop for dynamic imports and import.meta across the whole source.
+  // Import-shaped text in comments and strings is subject to these rules too.
+  const gap = JS_GAP;
+  const importMeta = new RegExp(String.raw`\bimport${gap}\.${gap}(${JS_IDENTIFIER_SOURCE})`, "gu");
+  for (const match of text.matchAll(importMeta)) {
+    if (decodeJsIdentifier(match[1]) === "meta") problems.add("import.meta is not allowed in src/custom/");
+  }
   const literal = new RegExp(String.raw`^${gap}\(${gap}(?:"([^"\\\n$]*)"|'([^'\\\n$]*)'|\x60([^\x60\\$]*)\x60)${gap}\)`);
   for (const m of text.matchAll(new RegExp(String.raw`\bimport${gap}\(`, "g"))) {
     const read = literal.exec(text.slice(m.index + "import".length));
     if (!read) { problems.add("import() requires exactly one string literal"); continue; }
-    const problem = classifyImport(read[1] ?? read[2] ?? read[3], file, deps);
-    if (problem) problems.add(problem);
+    recordImport(read[1] ?? read[2] ?? read[3]);
   }
+  if (importsThree) tooOld("three", where);
   for (const problem of problems) fail(`${where}: ${problem}`);
   for (const hit of remoteAssetTags(text)) {
     const tag = hit.name === "script" ? "script src" : "link href";

@@ -223,6 +223,12 @@ test('Upgrade refreshes through the shared path before kit replacement and updat
 const CUSTOM_SCENE = 'src/custom/components/Scene.astro';
 function checkScene(source, version = '0.7.0') {
   const dir = envelope(CURRENT, version, true);
+  if (version === '0.6.0') {
+    const manifest = path.join(dir, 'site/package.json');
+    const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    delete pkg.dependencies.three;
+    fs.writeFileSync(manifest, JSON.stringify(pkg));
+  }
   const file = path.join(dir, 'site', CUSTOM_SCENE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, source);
@@ -305,14 +311,57 @@ for (const [name, hidden, message] of [
   });
 }
 
+const cdnScene = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js';
+for (const [name, source, message] of [
+  ['a template suffix', '<script>s.src = `${location.protocol}' + cdnScene.slice(6) + '`;</script>',
+    /<script> string "\/\/cdn\.jsdelivr\.net/],
+  ['a decoded middle template piece after a regex',
+    '<script>const url = `${/[}"\x27]/.test(value)}\\x2f\\x2fcdn.example.com/${file}local`;</script>',
+    /<script> string "\/\/cdn\.example\.com\//],
+  ['define:vars', '---\nconst src = "' + cdnScene + '";\n---\n<script define:vars={{ src }}>s.src = src;</script>',
+    /<script>.*define:vars.*cannot read/],
+  ['set:html', '---\nconst code = "s.src = \\"' + cdnScene + '\\"";\n---\n<script is:inline set:html={code} />',
+    /<script>.*set:html.*cannot read/],
+  ['set:text', '<script data-count={count > 0} set:text={code} />',
+    /<script>.*set:text.*cannot read/],
+  ['an address after a regex', '<script>\nconst quoted = /["\x27]/;\ns.src = "' + cdnScene + '";\n</script>',
+    /<script> string "https:\/\/cdn\.jsdelivr\.net/],
+  ['a static import after a regex', '<script>\nconst quote = /"/;\nimport schedule from "../../lib/schedule.mjs";\n</script>',
+    /import "\.\.\/\.\.\/lib\/schedule\.mjs" leaves src\/custom\//],
+  ['a commented static import', '<script>/* import "unlisted"; */</script>',
+    /import "unlisted" is not a relative path/],
+  ['a frontmatter re-export', "---\nexport /* module */ { item } from '../../lib/schedule.mjs';\n---",
+    /import "\.\.\/\.\.\/lib\/schedule\.mjs" leaves src\/custom\//],
+  ['escaped import.meta', '<script>const here = import.\\u006deta.url;</script>', /import\.meta is not allowed/],
+  ['escaped import.meta in a comment', '<script>// import /* keyword */ . m\\u{65}ta.url;\n</script>',
+    /import\.meta is not allowed/],
+]) {
+  test('Check component regression refuses ' + name, () => {
+    const result = checkScene(source);
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    const findings = result.stderr.split('\n').filter((line) => line.includes(CUSTOM_SCENE) && message.test(line));
+    assert.equal(findings.length, 1, result.stderr);
+  });
+}
+
+test('Check component regression requires Upgrade for a static three import after a regex on 0.6.0', () => {
+  const result = checkScene('<script>\nconst quote = /"/;\nimport * as THREE from "three";\n</script>', '0.6.0');
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  const findings = result.stderr.split('\n').filter((line) => line.includes('kitVersion 0.7.0 introduced'));
+  assert.deepEqual(findings, ['- ' + CUSTOM_SCENE + ' uses three, which kitVersion 0.7.0 introduced: run Upgrade']);
+});
+
 test('Check admits addresses in script comments, SVG string content and JSON data scripts', () => {
   const result = checkScene([
-    '<script>',
+    '<script data-name={"set:html"}>',
     "  const svg = '<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>';",
+    "  const match = /[\"'\\/]/gi;",
+    '  const ratio = count / total / 2;',
+    "  export /* } */ * as scene from 'three';",
     '  // "https://cdn.example.com/x.js"',
     '  /* "https://cdn.example.com/x.js" */',
     '</script>',
-    '<script type=application/json>{"url":"https://example.com/data"}</script>',
+    '<script type=application/json>{"url":"https://example.com/data","data":"import \'unlisted\'"}</script>',
     '<script type="application/ld+json">{"@context":"https://schema.org"}</script>',
     '<!-- <script>const url = "https://example.com/commented-out";</script> -->',
   ].join('\n'));

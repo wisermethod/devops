@@ -57,11 +57,11 @@ function check({ envelope }, ...args) {
   return script('check.mjs', ...args, envelope);
 }
 
-function build(tree) {
+function build(tree, ...args) {
   const nodeModules = join(KIT, 'node_modules');
   assert.ok(existsSync(join(nodeModules, '.bin', 'astro')), 'Install the kit dependencies before running this suite.');
   cpSync(nodeModules, join(tree.site, 'node_modules'), { recursive: true, verbatimSymlinks: true });
-  const result = spawnSync('npm', ['run', 'build'], {
+  const result = spawnSync('npm', ['run', 'build', '--', ...args], {
     cwd: tree.site,
     encoding: 'utf8',
     env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' },
@@ -74,7 +74,12 @@ let built;
 function builtFixture() {
   if (!built) {
     const tree = fixture(`${FORM}\n\n${FORM}`);
-    built = { ...tree, html: build(tree) };
+    // Keep the small LeadForm stylesheet in _astro so the test can read the linked CSS.
+    const config = 'astro.release-test.config.mjs';
+    writeFileSync(join(tree.site, config), `import config from './astro.config.mjs';
+export default { ...config, build: { ...config.build, inlineStylesheets: 'never' } };
+`);
+    built = { ...tree, html: build(tree, '--config', config) };
   }
   return built;
 }
@@ -115,6 +120,63 @@ test('LeadForm renders the six visitor fields in order with associated labels an
   }
   const ids = markup.flatMap((form) => controls(form).flatMap(({ id }) => id ? [id] : []));
   assert.equal(new Set(ids).size, ids.length, 'each form instance has its own label targets');
+});
+
+test('LeadForm gives each required field its own fixed error description', () => {
+  const messages = {
+    first_name: 'Enter your first name.',
+    email: 'Enter your work email, like name@company.com.',
+    message: 'Tell us briefly how we can help.',
+  };
+  const errorIds = [];
+  for (const form of forms(builtFixture().html)) {
+    const fields = controls(form);
+    const elements = [...form.matchAll(/<[a-z][\w-]*\b[^>]*>/gi)].map(([tag]) => attributes(tag));
+    const paragraphs = [...form.matchAll(/(<p\b[^>]*>)([^<]*)<\/p>/g)];
+    for (const [name, message] of Object.entries(messages)) {
+      const field = fields.find((control) => control.name === name);
+      const id = field['aria-describedby'];
+      assert.equal(id, `${field.id}-error`);
+      const targets = elements.filter((element) => element.id === id);
+      assert.equal(targets.length, 1, `${name} has one description target in its form`);
+      assert.ok(targets[0].class?.split(/\s+/).includes('field-error'));
+      assert.equal(paragraphs.find(([, tag]) => attributes(tag).id === id)?.[2], message);
+      errorIds.push(id);
+    }
+  }
+  assert.equal(new Set(errorIds).size, errorIds.length, 'description IDs are unique across forms');
+});
+
+test('LeadForm keeps the example address in the email message out of Cloudflare email obfuscation', () => {
+  for (const form of forms(builtFixture().html)) {
+    assert.match(form, /<!--email_off--><p\b[^>]*\bclass="field-error"[^>]*>Enter your work email, like name@company\.com\.<\/p><!--\/email_off-->/);
+    assert.equal((form.match(/<!--email_off-->/g) ?? []).length, 1);
+    assert.equal((form.match(/<!--\/email_off-->/g) ?? []).length, 1);
+  }
+});
+
+test('LeadForm limits error descriptions to the three required fields', () => {
+  for (const form of forms(builtFixture().html)) {
+    const fields = controls(form);
+    for (const name of ['last_name', 'company', 'phone', 'website', 'page']) {
+      const field = fields.find((control) => control.name === name);
+      assert.equal(field['aria-describedby'], undefined, name);
+    }
+    const elements = [...form.matchAll(/<[a-z][\w-]*\b[^>]*>/gi)].map(([tag]) => attributes(tag));
+    assert.equal(elements.filter((element) => element.class?.split(/\s+/).includes('field-error')).length, 3);
+  }
+});
+
+test('LeadForm stylesheets hide the errors until the browser marks the field user-invalid', () => {
+  const { html, site } = builtFixture();
+  const stylesheets = [...html.matchAll(/<link\b[^>]*>/g)]
+    .map(([tag]) => attributes(tag))
+    .filter(({ rel, href }) => rel === 'stylesheet' && /^\/_astro\/[^/]+\.css$/.test(href));
+  assert.ok(stylesheets.length, 'the contact page links to built stylesheets');
+  const css = stylesheets.map(({ href }) => readFileSync(join(site, 'dist', href), 'utf8')).join('\n');
+  const rules = [...css.matchAll(/[^{}]*\.field-error[^{}]*\{[^{}]*\}/g)].map(([rule]) => rule.trim()).join('\n');
+  assert.match(rules, /^\.field-error\[data-astro-cid-[\w-]+\]\s*\{[^}]*\bdisplay:\s*none\b/m);
+  assert.match(rules, /^\.field\[data-astro-cid-([\w-]+)\]:has\(:user-invalid\)\s+\.field-error\[data-astro-cid-\1\]\s*\{[^}]*\bdisplay:\s*block\b/m);
 });
 
 test('LeadForm submits the labelled website trap as text while hiding it from sight and navigation', () => {

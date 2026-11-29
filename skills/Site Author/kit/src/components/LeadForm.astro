@@ -21,7 +21,8 @@ const prefix = `kit-lead-${locals.kitLeadFormCount}`;
   <div class="pair">
     <div class="field">
       <label for={`${prefix}-first-name`}>First name</label>
-      <input id={`${prefix}-first-name`} name="first_name" type="text" autocomplete="given-name" required />
+      <input id={`${prefix}-first-name`} name="first_name" type="text" autocomplete="given-name" required aria-describedby={`${prefix}-first-name-error`} />
+      <p class="field-error" id={`${prefix}-first-name-error`}>Enter your first name.</p>
     </div>
     <div class="field">
       <label for={`${prefix}-last-name`}>Last name</label>
@@ -31,7 +32,8 @@ const prefix = `kit-lead-${locals.kitLeadFormCount}`;
   <div class="pair">
     <div class="field">
       <label for={`${prefix}-email`}>Work email</label>
-      <input id={`${prefix}-email`} name="email" type="email" autocomplete="email" required />
+      <input id={`${prefix}-email`} name="email" type="email" autocomplete="email" required aria-describedby={`${prefix}-email-error`} />
+      <!--email_off--><p class="field-error" id={`${prefix}-email-error`}>Enter your work email, like name@company.com.</p><!--/email_off-->
     </div>
     <div class="field">
       <label for={`${prefix}-company`}>Company</label>
@@ -44,7 +46,8 @@ const prefix = `kit-lead-${locals.kitLeadFormCount}`;
   </div>
   <div class="field">
     <label for={`${prefix}-message`}>How can we help?</label>
-    <textarea id={`${prefix}-message`} name="message" required></textarea>
+    <textarea id={`${prefix}-message`} name="message" required aria-describedby={`${prefix}-message-error`}></textarea>
+    <p class="field-error" id={`${prefix}-message-error`}>Tell us briefly how we can help.</p>
   </div>
   <div class="trap" hidden inert>
     <label for={`${prefix}-website`}>Website</label>
@@ -74,6 +77,21 @@ const prefix = `kit-lead-${locals.kitLeadFormCount}`;
     display: grid;
     gap: var(--form-space);
     min-inline-size: 0;
+  }
+
+  .field-error {
+    display: none;
+    margin: 0;
+    font-size: 0.9em;
+    font-weight: var(--font-weight-semibold, 600);
+  }
+
+  .field:has(:user-invalid) .field-error {
+    display: block;
+  }
+
+  .field:has(:user-invalid) :is(input, textarea) {
+    border-width: 2px;
   }
 
   label {

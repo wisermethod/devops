@@ -1,5 +1,9 @@
 # What changed in DevOps
 
+## v2026.11.29, November 29, 2026
+
+- App People 0.3.0 reads a Wiser CRM's People list itself, through that CRM's connection in Wiser, so you no longer paste the list to compare it or to check a role. It uses only the connection your install record names, and checks first that the CRM answering is that one and answers as its agent. Where the CRM is not connected, or the read fails, it uses a list you paste, as before, and offers to connect the CRM later. When removing someone, a failed read stops the change with the sign-in list left as it was, since it cannot then tell who the app's first owner is.
+
 ## v2026.11.27, November 27, 2026
 
 - Cloudflare Pages 0.9.2 publishes a site at kit 0.6.0, the release that added `LeadForm`. Its signed release pair has been served since November 20, but the skill still listed only 0.5.0 and 0.1.0 and stopped those publications.

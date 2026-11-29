@@ -3,7 +3,7 @@ name: Cloudflare Pages
 type: skill
 category: web
 description: List and get a Cloudflare Pages project, list its deployments, create a project, add or remove a domain, read a custom domain's activation and retry its validation, delete a project, deploy the kit site/dist/ payload, carrying the kit's Function from site/dist-function/ when an article is scheduled, a foreign site's build output with its Pages Functions, or a plain static build output, switch on Cloudflare Web Analytics for a project by attaching an existing site or creating one, list and delete the account's Web Analytics sites, and create, migrate, query, bind and delete the D1 database such a site uses, with confirmation on every write
-version: 0.9.2
+version: 0.9.3
 gaps:
   - bindings other than D1 on a Pages project, such as KV, R2, environment variables and secrets
   - removing a D1 binding from a Pages project

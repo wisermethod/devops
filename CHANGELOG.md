@@ -2,7 +2,7 @@
 
 ## v2026.11.29, November 29, 2026
 
-- App People 0.3.0 reads a Wiser CRM's People list itself, through that CRM's connection in Wiser, so you no longer paste the list to compare it or to check a role. It uses only the connection your install record names, and checks first that the CRM answering is that one and answers as its agent. Where the CRM is not connected, or the read fails, it uses a list you paste, as before, and offers to connect the CRM later. When removing someone, a failed read stops the change with the sign-in list left as it was, since it cannot then tell who the app's first owner is.
+- App People 0.3.0 reads a Wiser CRM's People list itself, through that CRM's connection in Wiser, so you no longer paste the list to compare it or to check a role. It uses only the connection your install record names, and checks first that the CRM answering is that one and answers as its agent. To compare the lists where the CRM is not connected, or the read fails, it uses a list you paste, as before; where that connection is not made yet, it says you can connect it later. When removing someone, a failed read stops the change with the sign-in list left as it was, since it cannot then tell who the app's first owner is. After adding someone, a failed read uses a list you already pasted, or says the role is unknown, and does not ask for one.
 
 ## v2026.11.27, November 27, 2026
 

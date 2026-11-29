@@ -4,6 +4,8 @@ What this plugin does not do, declared by the primitive that names it.
 
 A gap is a capability this root does not provide that a primitive's own body names as missing (`wiser/standards/primitives.md`). This file collects every declared `gaps` entry, by hand, and is corrected whenever a primitive's gaps change. It carries capability gaps only, and names what is missing, never where it went.
 
+Counted 2026-11-25: 85 gaps across 15 primitives, App People 0.3.0 reading a Wiser CRM's People list through its connection.
+
 Counted 2026-11-24: 86 gaps across 15 primitives, with Tart VM 0.2.0.
 
 Counted 2026-11-23: 82 gaps across 15 primitives, with Tart VM.
@@ -95,7 +97,6 @@ Counted 2026-11-13: 61 gaps across 13 primitives. Bullet count: `grep -E '^- ' s
 
 - admitting a person to sign-in from inside a Wiser app's People screen
 - giving or changing a person's role in a Wiser app
-- reading a Wiser app's People list without a connection to that app
 - changing a sign-in list without a Cloudflare connection able to edit Access
 - a sign-in list that admits people by anything other than explicit email rules
 - more than 50 emails on one sign-in list

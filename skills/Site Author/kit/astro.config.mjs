@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import mdx from '@astrojs/mdx';
@@ -92,5 +93,20 @@ export default defineConfig({
     ...(isStateBuild() ? [] : [recordBuildInstant()]),
     scheduledBuild({ root: new URL('./', import.meta.url) }),
   ],
-  vite: { plugins: [tailwindcss()] },
+  vite: {
+    plugins: [tailwindcss(), {
+      // Vite writes licenses.md on every build; keep it only when the bundle carries a package's code.
+      name: 'kit-licences-when-bundled',
+      writeBundle(options, bundle) {
+        const file = bundle['licenses.md'];
+        if (!file) return;
+        const text = typeof file.source === 'string' ? file.source : new TextDecoder().decode(file.source);
+        if (text.includes('does not bundle any dependencies')) rmSync(join(options.dir, 'licenses.md'), { force: true });
+      },
+    }],
+    build: {
+      license: { fileName: 'licenses.md' },
+      rolldownOptions: { output: { comments: { legal: true } } },
+    },
+  },
 });

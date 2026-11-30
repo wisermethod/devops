@@ -212,12 +212,160 @@ test('Upgrade refreshes through the shared path before kit replacement and updat
   const before = read(dir);
   const out = command('upgrade.mjs', ['--site', dir, '--kit', KIT]);
   assert.equal(out.status, 0, out.stderr+out.stdout);
-  assert.equal(assessRouter(dir, '0.6.0').stale, false);
+  assert.equal(assessRouter(dir, '0.7.0').stale, false);
   assert.ok(archives(dir).some((name) => fs.readFileSync(path.join(dir, 'zArchive', name), 'utf8') === before));
-  assert.match(read(dir), /kitVersion: 0\.6\.0/);
+  assert.match(read(dir), /kitVersion: 0\.7\.0/);
   assert.ok(!out.stdout.includes('was not touched'));
   const check = command('check.mjs', [dir]);
   assert.equal(check.status, 0, check.stderr+check.stdout);
+});
+
+const CUSTOM_SCENE = 'src/custom/components/Scene.astro';
+function checkScene(source, version = '0.7.0') {
+  const dir = envelope(CURRENT, version, true);
+  if (version === '0.6.0') {
+    const manifest = path.join(dir, 'site/package.json');
+    const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    delete pkg.dependencies.three;
+    fs.writeFileSync(manifest, JSON.stringify(pkg));
+  }
+  const file = path.join(dir, 'site', CUSTOM_SCENE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, source);
+  return command('check.mjs', [dir]);
+}
+
+test('Check admits literal dynamic imports and keeps kit dependency subpaths', () => {
+  const result = checkScene([
+    '<script>',
+    "  const scene = import('three');",
+    '  const gpu = import /* lazy */ ( "three/webgpu" /* installed */ );',
+    '  const source = import(`three/src/math/Vector3.js`);',
+    '</script>',
+  ].join('\n'));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+for (const [expression, message] of [
+  ['import(name)', /import\(\) requires exactly one string literal/],
+  ["import('three' + name)", /import\(\) requires exactly one string literal/],
+  ["import('three', {})", /import\(\) requires exactly one string literal/],
+  ['import(`three/${name}`)', /import\(\) requires exactly one string literal/],
+  ['import.meta.url', /import\.meta is not allowed/],
+  ['import /* location */ . /* property */ meta.url', /import\.meta is not allowed/],
+  ["import('unlisted-package')", /not a relative path inside src\/custom\/, astro:content, or a kit dependency/],
+]) {
+  test('Check refuses ' + expression, () => {
+    const result = checkScene('<script>\n  ' + expression + ';\n</script>');
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(CUSTOM_SCENE), result.stderr);
+    assert.match(result.stderr, message);
+  });
+}
+
+test('Check reports a three version requirement only once for each custom component', () => {
+  const result = checkScene([
+    '---',
+    "import { REVISION } from 'three';",
+    '---',
+    '<script>',
+    "  import('three/addons/loaders/SVGLoader.js');",
+    '</script>',
+  ].join('\n'), '0.6.0');
+  assert.equal(result.status, 1, result.stderr);
+  const findings = result.stderr.split('\n').filter((line) => line.includes('kitVersion 0.7.0 introduced'));
+  assert.deepEqual(findings, ['- ' + CUSTOM_SCENE + ' uses three, which kitVersion 0.7.0 introduced: run Upgrade']);
+});
+
+test('Check names an absolute address in a custom component script', () => {
+  const result = checkScene("<p>Don't load scripts across origins.</p>\n"
+    + '<script>\n  const script = document.createElement("script");\n'
+    + '  script.src = "https://cdn.example.com/x.js";\n  document.head.appendChild(script);\n</script>');
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stderr.includes(CUSTOM_SCENE), result.stderr);
+  assert.match(result.stderr, /<script> string "https:\/\/cdn\.example\.com\/x\.js"/);
+});
+
+test('Check reads the decoded value of script strings and strings inside template expressions', () => {
+  const result = checkScene([
+    '<script>',
+    '  const url = "\\x68ttp://example.com/asset";',
+    '  const image = `<img src="${"//example.com/image"}">`;',
+    '</script>',
+  ].join('\n'));
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /<script> string "http:\/\/example\.com\/asset"/);
+  assert.match(result.stderr, /<script> string "\/\/example\.com\/image"/);
+});
+
+for (const [name, hidden, message] of [
+  ['a computed import()', 'import(name);', /import\(\) requires exactly one string literal/],
+  ['import.meta', 'const here = import.meta.url;', /import\.meta is not allowed/],
+  ['a literal import() of an unlisted address', "import('https://cdn.example.com/three.js');", /not a relative path inside src\/custom\/, astro:content, or a kit dependency/],
+]) {
+  test('Check refuses ' + name + ' that a quote in a regular expression hides from its tokenizer', () => {
+    const result = checkScene(['<script>', '  const quote = /"/;', '  ' + hidden, '  const after = "";', '</script>'].join('\n'));
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(CUSTOM_SCENE), result.stderr);
+    assert.match(result.stderr, message);
+  });
+}
+
+const cdnScene = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js';
+for (const [name, source, message] of [
+  ['a template suffix', '<script>s.src = `${location.protocol}' + cdnScene.slice(6) + '`;</script>',
+    /<script> string "\/\/cdn\.jsdelivr\.net/],
+  ['a decoded middle template piece after a regex',
+    '<script>const url = `${/[}"\x27]/.test(value)}\\x2f\\x2fcdn.example.com/${file}local`;</script>',
+    /<script> string "\/\/cdn\.example\.com\//],
+  ['define:vars', '---\nconst src = "' + cdnScene + '";\n---\n<script define:vars={{ src }}>s.src = src;</script>',
+    /<script>.*define:vars.*cannot read/],
+  ['set:html', '---\nconst code = "s.src = \\"' + cdnScene + '\\"";\n---\n<script is:inline set:html={code} />',
+    /<script>.*set:html.*cannot read/],
+  ['set:text', '<script data-count={count > 0} set:text={code} />',
+    /<script>.*set:text.*cannot read/],
+  ['an address after a regex', '<script>\nconst quoted = /["\x27]/;\ns.src = "' + cdnScene + '";\n</script>',
+    /<script> string "https:\/\/cdn\.jsdelivr\.net/],
+  ['a static import after a regex', '<script>\nconst quote = /"/;\nimport schedule from "../../lib/schedule.mjs";\n</script>',
+    /import "\.\.\/\.\.\/lib\/schedule\.mjs" leaves src\/custom\//],
+  ['a commented static import', '<script>/* import "unlisted"; */</script>',
+    /import "unlisted" is not a relative path/],
+  ['a frontmatter re-export', "---\nexport /* module */ { item } from '../../lib/schedule.mjs';\n---",
+    /import "\.\.\/\.\.\/lib\/schedule\.mjs" leaves src\/custom\//],
+  ['escaped import.meta', '<script>const here = import.\\u006deta.url;</script>', /import\.meta is not allowed/],
+  ['escaped import.meta in a comment', '<script>// import /* keyword */ . m\\u{65}ta.url;\n</script>',
+    /import\.meta is not allowed/],
+]) {
+  test('Check component regression refuses ' + name, () => {
+    const result = checkScene(source);
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    const findings = result.stderr.split('\n').filter((line) => line.includes(CUSTOM_SCENE) && message.test(line));
+    assert.equal(findings.length, 1, result.stderr);
+  });
+}
+
+test('Check component regression requires Upgrade for a static three import after a regex on 0.6.0', () => {
+  const result = checkScene('<script>\nconst quote = /"/;\nimport * as THREE from "three";\n</script>', '0.6.0');
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  const findings = result.stderr.split('\n').filter((line) => line.includes('kitVersion 0.7.0 introduced'));
+  assert.deepEqual(findings, ['- ' + CUSTOM_SCENE + ' uses three, which kitVersion 0.7.0 introduced: run Upgrade']);
+});
+
+test('Check admits addresses in script comments, SVG string content and JSON data scripts', () => {
+  const result = checkScene([
+    '<script data-name={"set:html"}>',
+    "  const svg = '<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>';",
+    "  const match = /[\"'\\/]/gi;",
+    '  const ratio = count / total / 2;',
+    "  export /* } */ * as scene from 'three';",
+    '  // "https://cdn.example.com/x.js"',
+    '  /* "https://cdn.example.com/x.js" */',
+    '</script>',
+    '<script type=application/json>{"url":"https://example.com/data","data":"import \'unlisted\'"}</script>',
+    '<script type="application/ld+json">{"@context":"https://schema.org"}</script>',
+    '<!-- <script>const url = "https://example.com/commented-out";</script> -->',
+  ].join('\n'));
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('Upgrade refuses ambiguous router before replacing any kit file', () => {
@@ -489,3 +637,96 @@ for (const [label, open, close] of [
     });
   }
 }
+
+for (const [name, source, diagnostic] of [
+  ['regex after an if condition', `<script>
+if (1) /["']/;
+s.src = "${cdnScene}";
+</script>`, /<script> string "https:\/\/cdn\.jsdelivr\.net/],
+  ['division after an object literal',
+    `<script>const n={a:1}/2;s.src="${cdnScene}";</script>`, /<script> string "https:\/\/cdn\.jsdelivr\.net/],
+  ['template suffix after a regex in an expression', '<script>s.src = `${function () {\n'
+    + '  if (1) /}/;\n  return "";\n}()}' + cdnScene.slice(6) + '`;</script>',
+    /<script> string "\/\/cdn\.jsdelivr\.net/],
+  ['set:html on a div', `---
+const html = '<script>var s=document.createElement("script");s.src="${cdnScene}";document.head.appendChild(s)</script>';
+---
+<div set:html={html}></div>`, /<div>.*set:html/],
+]) {
+  test('Check round 2 reviewer input refuses ' + name, () => {
+    const result = checkScene(source);
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && diagnostic.test(line)), result.stderr);
+  });
+}
+
+for (const [name, source] of [
+  ['division after a parenthesised expression', '<script>const r = (a + b) / 2;</script>'],
+  ['a regex after an object assignment', `<script>const n = { a: 1 }; /["']/;</script>`],
+  ['a packaged Fragment and escaped text', String.raw`---
+const markup = "\u003csection\u003e" + '<p>Hello</p>' + "\u003c/section\u003e";
+---
+<Fragment set:html={markup} />
+<p set:text={markup} />`],
+  ['a packaged Fragment assembled from literals and an escaped prop, as File site code builds it', `---
+const esc = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const markup = "<p>" + (Object.hasOwn(Astro.props, "title") ? esc(Astro.props.title) : "Approved title") + "</p>";
+---
+<Fragment set:html={markup} />`],
+]) {
+  test('Check round 2 admits ' + name, () => {
+    const result = checkScene(source);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+  });
+}
+
+for (const [name, declaration, diagnostic] of [
+  ['a script tag in decoded markup', String.raw`const html = '<Sc' + '\u0072ipt></script>';`, /script tag/],
+  ['an event handler in decoded markup', String.raw`const html = '<p ON' + '\x43LICK = "go()">Hi</p>';`, /event-handler/],
+  ['a script tag split around a dynamic operand', 'const html = "<scr" + Astro.props.text + "ipt>";', /script tag/],
+  ['a nested binding', 'if (true) { const html = "<p>"; }', /frontmatter const/],
+  ['a mutable binding', 'let html = "<p>";', /frontmatter const/],
+]) {
+  test('Check round 2 rejects Fragment markup with ' + name, () => {
+    const result = checkScene(`---\n${declaration}\n---\n<Fragment set:html={html} />`);
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && diagnostic.test(line)), result.stderr);
+  });
+}
+
+test('Check round 2 keeps regex bodies and braces separate in each lexer context', () => {
+  const result = checkScene(String.raw`<script>
+if (condition) /"https:\/\/example.com"/;
+while (condition) /"https:\/\/example.com"/;
+for (;;) /"https:\/\/example.com"/;
+with (context) /"https:\/\/example.com"/;
+if (condition) {} /"https:\/\/example.com"/;
+function declared() {} /"https:\/\/example.com"/;
+class Declared {} /"https:\/\/example.com"/;
+const f = function () {} / 2 + "";
+const g = async function () {} / 2 + "";
+const C = class {} / 2 + "";
+const n = (left + right) / 2 + "";
+</script>`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});
+
+test('Check round 2 finds set:html in a nested Astro attribute expression', () => {
+  const result = checkScene('<Card child={show && <div data-value={1 > 0} set:html={html} />} />');
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && /<div>.*set:html/.test(line)), result.stderr);
+});
+
+test('Check round 2 ignores tag-shaped text in an escaped Astro expression', () => {
+  const result = checkScene(`<p>{'<div set:html={html} />'}</p>`);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});
+
+test('Check round 2 requires a Fragment binding to resolve to frontmatter', () => {
+  const result = checkScene(`---
+const html = '<p>Hi</p>';
+---
+{items.map((html) => <Fragment set:html={html} />)}`);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && /frontmatter const/.test(line)), result.stderr);
+});

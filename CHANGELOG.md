@@ -1,5 +1,13 @@
 # What changed in DevOps
 
+## v2026.11.30, November 30, 2026
+
+- Site Author 0.15.0 and site kit 0.7.0 file a 3D scene from Wiser's 3D Scene: a three.js scene built from your mark that moves as the visitor scrolls and settles into a finished still. File site code takes the scene's bundle once its record shows the Creative Director's Audit of that exact revision, and the site must be at kit 0.7.0, so Upgrade first. A scene can leave room for the page's own copy, its heading among it, pinned inside the scene.
+- Kit 0.7.0 carries three.js 0.187.0, and a site publishes the licence of any package bundled into it. Check lets a component's script import a package by its literal name, and refuses any other dynamic import, `import.meta`, and an absolute address in a component's script.
+- The contact form, `LeadForm`, shows a short message under each required field once the browser marks it invalid after the visitor has used it: "Enter your first name.", "Enter your work email, like name@company.com." and "Tell us briefly how we can help." Screen readers read each as its field's description, and the form still runs no script. A site can colour the messages by styling `.lead-form .field-error`.
+- A kit site's skip link, once focused, sits above a positioned first section whether or not the header is sticky. A site with no sticky header and a positioned opening used to paint over it.
+- Cloudflare Pages 0.9.3 publishes a site at kit 0.7.0 with the 0.7.0 release pair, served from today.
+
 ## v2026.11.29, November 29, 2026
 
 - App People 0.3.0 reads a Wiser CRM's People list itself, through that CRM's connection in Wiser, so you no longer paste the list to compare it or to check a role. It uses only the connection your install record names, and checks first that the CRM answering is that one and answers as its agent. To compare the lists where the CRM is not connected, or the read fails, it uses a list you paste, as before; where that connection is not made yet, it says you can connect it later. When removing someone, a failed read stops the change with the sign-in list left as it was, since it cannot then tell who the app's first owner is. After adding someone, a failed read uses a list you already pasted, or says the role is unknown, and does not ask for one.

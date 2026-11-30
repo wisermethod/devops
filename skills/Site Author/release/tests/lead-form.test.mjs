@@ -167,16 +167,24 @@ test('LeadForm limits error descriptions to the three required fields', () => {
   }
 });
 
-test('LeadForm stylesheets hide the errors until the browser marks the field user-invalid', () => {
+function builtCss() {
   const { html, site } = builtFixture();
   const stylesheets = [...html.matchAll(/<link\b[^>]*>/g)]
     .map(([tag]) => attributes(tag))
     .filter(({ rel, href }) => rel === 'stylesheet' && /^\/_astro\/[^/]+\.css$/.test(href));
   assert.ok(stylesheets.length, 'the contact page links to built stylesheets');
-  const css = stylesheets.map(({ href }) => readFileSync(join(site, 'dist', href), 'utf8')).join('\n');
-  const rules = [...css.matchAll(/[^{}]*\.field-error[^{}]*\{[^{}]*\}/g)].map(([rule]) => rule.trim()).join('\n');
+  return stylesheets.map(({ href }) => readFileSync(join(site, 'dist', href), 'utf8')).join('\n');
+}
+
+test('LeadForm stylesheets hide the errors until the browser marks the field user-invalid', () => {
+  const rules = [...builtCss().matchAll(/[^{}]*\.field-error[^{}]*\{[^{}]*\}/g)].map(([rule]) => rule.trim()).join('\n');
   assert.match(rules, /^\.field-error\[data-astro-cid-[\w-]+\]\s*\{[^}]*\bdisplay:\s*none\b/m);
   assert.match(rules, /^\.field\[data-astro-cid-([\w-]+)\]:has\(:user-invalid\)\s+\.field-error\[data-astro-cid-\1\]\s*\{[^}]*\bdisplay:\s*block\b/m);
+});
+
+test('LeadForm fields keep their rows at the top, so a message under one field of a pair does not stretch its neighbour', () => {
+  const rules = [...builtCss().matchAll(/[^{}]*\.field\[[^{}]*\{[^{}]*\}/g)].map(([rule]) => rule.trim()).join('\n');
+  assert.match(rules, /^\.field\[data-astro-cid-[\w-]+\]\s*\{[^}]*\balign-content:\s*start\b/m);
 });
 
 test('LeadForm submits the labelled website trap as text while hiding it from sight and navigation', () => {

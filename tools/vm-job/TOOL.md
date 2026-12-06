@@ -16,7 +16,7 @@ One JSON object that builds the `argv` for one tracked background job, or classi
 
 Use it when a skill starts, polls, reads back, reads the journal of, or releases one tracked background job on one machine a router maps, installs a scheduled job, or classifies the JSON answer that call returned.
 
-Do not use it to call the gateway, to reach a machine, or to write a file. It reads only the files it is given. A skill sends the `argv` it prints, unchanged, as one `vm.command.run`. The answer file is the JSON object the gateway's `execute` returned, unchanged.
+Do not use it to call the gateway, to reach a machine, or to write a file. It reads only the files it is given. A skill sends the `argv` it prints, unchanged, as one `vm.command.run`. The answer file is the JSON object the gateway's `execute_destructive` returned, unchanged.
 
 Classifier seam: none.
 

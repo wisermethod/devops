@@ -3,7 +3,7 @@ name: Cloudflare Pages
 type: skill
 category: web
 description: List and get a Cloudflare Pages project, list its deployments, create a project, add or remove a domain, read a custom domain's activation and retry its validation, delete a project, deploy the kit site/dist/ payload, carrying the kit's Function from site/dist-function/ when an article is scheduled, a foreign site's build output with its Pages Functions, or a plain static build output, switch on Cloudflare Web Analytics for a project by attaching an existing site or creating one, list and delete the account's Web Analytics sites, and create, migrate, query, bind and delete the D1 database such a site uses, with confirmation on every write
-version: 0.9.3
+version: 0.9.4
 gaps:
   - bindings other than D1 on a Pages project, such as KV, R2, environment variables and secrets
   - removing a D1 binding from a Pages project
@@ -51,34 +51,34 @@ Quote filesystem paths containing spaces, including this skill's directory.
 
 **1. Settle the job and scope.** Choose the job from `<request>`. Missing or ambiguous account, project, domain, database, site, or Web Analytics site: ask before proceeding. Apply Context's hand-offs and payload rule before selecting an action. A kit site, one with `site/kit.json`, always takes the kit deploy. A site with a `functions/` folder or a `_worker.js` takes the Functions deploy. A plain static build output, with no kit and no server code, takes the static deploy.
 
-**2. Read or select the declared action.** Use the gateway's `execute` tool with only the following actions, as declared in `connectors/cloudflare/CONNECTOR.md` in `wiser`:
+**2. Read or select the declared action.** Use only the actions below from `connectors/cloudflare/CONNECTOR.md` in `wiser`. Each action's declared kind determines its gateway tool.
 
-| Job | Action | Input | Confirmation |
-|-----|--------|-------|--------------|
-| List projects | `cloudflare.pages.list_projects` | `{ account_id }` | none |
-| Get project | `cloudflare.pages.get_project` | `{ account_id, project_name }` | none |
-| List deployments | `cloudflare.pages.list_deployments` | `{ account_id, project_name }` | none |
-| Create project | `cloudflare.pages.create_project` | `{ account_id, name, production_branch }` | always |
-| Add domain | `cloudflare.pages.add_domain` | `{ account_id, project_name, domain }` | always |
-| Remove domain | `cloudflare.pages.remove_domain` | `{ account_id, project_name, domain }` | always |
-| List domains | `cloudflare.pages.list_domains` | `{ account_id, project_name }` | none |
-| Get domain | `cloudflare.pages.get_domain` | `{ account_id, project_name, domain }` | none |
-| Retry domain validation | `cloudflare.pages.retry_domain_validation` | `{ account_id, project_name, domain }` | always |
-| Delete project | `cloudflare.pages.delete_project` | `{ account_id, project_name }` | always |
-| Deploy a kit site | `cloudflare.pages.deploy` | `{ account_id, project_name, dir, release_contract, release_signature }` | always |
-| Deploy a site with Functions | `cloudflare.pages.deploy_with_functions` | `{ account_id, project_name, dir, functions_build }` | always |
-| Deploy a static site | `cloudflare.pages.deploy_static` | `{ account_id, project_name, dir }` | always |
-| List Web Analytics sites | `cloudflare.pages.list_web_analytics_sites` | `{ account_id }` | none |
-| Switch on Web Analytics | `cloudflare.pages.enable_web_analytics` | `{ account_id, project_name, site_tag? }` | always |
-| Delete a Web Analytics site | `cloudflare.pages.delete_web_analytics_site` | `{ account_id, site_tag }` | always |
-| Bind a D1 database | `cloudflare.pages.bind_d1` | `{ account_id, project_name, binding, database_id, environments? }` | always |
-| List databases | `cloudflare.pages.d1_list_databases` | `{ account_id, name? }` | none |
-| Get database | `cloudflare.pages.d1_get_database` | `{ account_id, database_id }` | none |
-| Read query | `cloudflare.pages.d1_query` | `{ account_id, database_id, sql, params? }` | none |
-| Create database | `cloudflare.pages.d1_create_database` | `{ account_id, name, primary_location_hint? }` | always |
-| Apply a migration | `cloudflare.pages.d1_apply_migration` | `{ account_id, database_id, file }` | always |
-| Write query | `cloudflare.pages.d1_execute` | `{ account_id, database_id, sql, params? }` | always |
-| Delete database | `cloudflare.pages.d1_delete_database` | `{ account_id, database_id }` | always |
+| Job | Action | Gateway tool | Input | Confirmation |
+|-----|--------|--------------|-------|--------------|
+| List projects | `cloudflare.pages.list_projects` | `execute_read` | `{ account_id }` | none |
+| Get project | `cloudflare.pages.get_project` | `execute_read` | `{ account_id, project_name }` | none |
+| List deployments | `cloudflare.pages.list_deployments` | `execute_read` | `{ account_id, project_name }` | none |
+| Create project | `cloudflare.pages.create_project` | `execute_write` | `{ account_id, name, production_branch }` | always |
+| Add domain | `cloudflare.pages.add_domain` | `execute_write` | `{ account_id, project_name, domain }` | always |
+| Remove domain | `cloudflare.pages.remove_domain` | `execute_destructive` | `{ account_id, project_name, domain }` | always |
+| List domains | `cloudflare.pages.list_domains` | `execute_read` | `{ account_id, project_name }` | none |
+| Get domain | `cloudflare.pages.get_domain` | `execute_read` | `{ account_id, project_name, domain }` | none |
+| Retry domain validation | `cloudflare.pages.retry_domain_validation` | `execute_destructive` | `{ account_id, project_name, domain }` | always |
+| Delete project | `cloudflare.pages.delete_project` | `execute_destructive` | `{ account_id, project_name }` | always |
+| Deploy a kit site | `cloudflare.pages.deploy` | `execute_destructive` | `{ account_id, project_name, dir, release_contract, release_signature }` | always |
+| Deploy a site with Functions | `cloudflare.pages.deploy_with_functions` | `execute_destructive` | `{ account_id, project_name, dir, functions_build }` | always |
+| Deploy a static site | `cloudflare.pages.deploy_static` | `execute_destructive` | `{ account_id, project_name, dir }` | always |
+| List Web Analytics sites | `cloudflare.pages.list_web_analytics_sites` | `execute_read` | `{ account_id }` | none |
+| Switch on Web Analytics | `cloudflare.pages.enable_web_analytics` | `execute_destructive` | `{ account_id, project_name, site_tag? }` | always |
+| Delete a Web Analytics site | `cloudflare.pages.delete_web_analytics_site` | `execute_destructive` | `{ account_id, site_tag }` | always |
+| Bind a D1 database | `cloudflare.pages.bind_d1` | `execute_destructive` | `{ account_id, project_name, binding, database_id, environments? }` | always |
+| List databases | `cloudflare.pages.d1_list_databases` | `execute_read` | `{ account_id, name? }` | none |
+| Get database | `cloudflare.pages.d1_get_database` | `execute_read` | `{ account_id, database_id }` | none |
+| Read query | `cloudflare.pages.d1_query` | `execute_read` | `{ account_id, database_id, sql, params? }` | none |
+| Create database | `cloudflare.pages.d1_create_database` | `execute_write` | `{ account_id, name, primary_location_hint? }` | always |
+| Apply a migration | `cloudflare.pages.d1_apply_migration` | `execute_destructive` | `{ account_id, database_id, file }` | always |
+| Write query | `cloudflare.pages.d1_execute` | `execute_destructive` | `{ account_id, database_id, sql, params? }` | always |
+| Delete database | `cloudflare.pages.d1_delete_database` | `execute_destructive` | `{ account_id, database_id }` | always |
 
 Every action here takes the `cloudflare` / `pages` grant, the D1 actions and the Web Analytics actions included. Pages writes need Account / Cloudflare Pages / Edit on its token, and `deploy_static` and `enable_web_analytics` are among them. The D1 actions need Account / D1 / Read on that same token, and Edit for a write. The Web Analytics actions need Account / Account Settings: Read for `list_web_analytics_sites` and for `enable_web_analytics` attaching a named site, and Edit for `enable_web_analytics` creating a site and for `delete_web_analytics_site`. Account Settings Edit also lets the token update or delete the whole Cloudflare account, so keep Read on the token, add Edit only for a run that creates or deletes a site, and remove it afterwards. Editing keeps the token's value, so nothing is reconnected. A Read-only Pages token returns 403 on every Pages write. A token without the D1 permission returns 403 on the D1 actions alone. A token without Account Settings returns 403 on the three Web Analytics actions, with Cloudflare's code 10000, and nothing else. `cloudflare.pages.d1_query` runs one statement opening with `SELECT` and refuses anything else; a statement that could write is `cloudflare.pages.d1_execute`. `d1_apply_migration` and the three deploys read files on this machine and run on the local gateway only; the Wiser endpoint does not run them, and `skills/Set Up Connectors/` in `wiser` attaches the local gateway. The three Web Analytics actions read no local file. Under `wiser/AGENTS.md` Behavioral Core, `needs_connect` stops this skill with no yield; which turn is next? Call `list_connections`: no `cloudflare` row `ACTIVE`, `skills/Cloudflare Setup/` in `wiser`; otherwise `skills/Connect Account/` in `wiser` for the `pages` module, using `connectors/cloudflare/auth.md` in `wiser`. Do not continue toward a write on a missing grant or invent a reading. Other unavailable actions follow that same heading, with the missing reading labeled per `wiser/standards/conventions.md` Evidence Labels.
 

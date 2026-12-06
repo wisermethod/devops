@@ -3,7 +3,7 @@ name: Vercel Deploy
 type: skill
 category: web
 description: List and get a Vercel project, list its domains and deployments, remove a domain, and create a deployment from the isolated site/ payload, uploaded by reference, with confirmation always
-version: 0.3.0
+version: 0.3.1
 gaps:
   - read or modify environment variables
   - delete a Vercel project
@@ -49,17 +49,17 @@ Quote filesystem paths containing spaces, including this skill's directory.
 
 **1. Settle the job and destination.** Choose project-list, project-get, domain-list, domain-remove, deployment-list, or create. Apply Context's refusals and DNS hand-off first. If the project or team is unclear, ask; never pick the first list row as a deployment destination.
 
-**2. Select the declared action and grant.** Use the gateway's `execute` tool with these actions and inputs from `connectors/vercel/CONNECTOR.md` in `wiser`:
+**2. Select the declared action and grant.** Use the actions and inputs below from `connectors/vercel/CONNECTOR.md` in `wiser`. Each action's declared kind determines its gateway tool.
 
-| Job | Action | Input | Confirmation |
-|-----|--------|-------|--------------|
-| List projects | `vercel.projects.list` | `{ team_id?, limit? }` | none |
-| Get project | `vercel.projects.get` | `{ id_or_name, team_id? }` | none |
-| List deployments | `vercel.deployments.list` | `{ project_id?, team_id?, limit? }` | none |
-| List domains | `vercel.projects.list_domains` | `{ id_or_name, team_id? }` | none |
-| Remove domain | `vercel.projects.remove_domain` | `{ id_or_name, domain, team_id? }` | always |
-| Upload one file | `vercel.deployments.upload_file` | `{ path, name?, team_id? }` | always |
-| Create deployment | `vercel.deployments.create` | `{ name, dir? \| files? \| git_source?, project?, project_settings?, target?, skip_auto_detection?, team_id? }` | always |
+| Job | Action | Gateway tool | Input | Confirmation |
+|-----|--------|--------------|-------|--------------|
+| List projects | `vercel.projects.list` | `execute_read` | `{ team_id?, limit? }` | none |
+| Get project | `vercel.projects.get` | `execute_read` | `{ id_or_name, team_id? }` | none |
+| List deployments | `vercel.deployments.list` | `execute_read` | `{ project_id?, team_id?, limit? }` | none |
+| List domains | `vercel.projects.list_domains` | `execute_read` | `{ id_or_name, team_id? }` | none |
+| Remove domain | `vercel.projects.remove_domain` | `execute_destructive` | `{ id_or_name, domain, team_id? }` | always |
+| Upload one file | `vercel.deployments.upload_file` | `execute_write` | `{ path, name?, team_id? }` | always |
+| Create deployment | `vercel.deployments.create` | `execute_destructive` | `{ name, dir? \| files? \| git_source?, project?, project_settings?, target?, skip_auto_detection?, team_id? }` | always |
 
 `vercel` / `projects` and `vercel` / `deployments` are separate grants. Under `wiser/AGENTS.md` Behavioral Core, `needs_connect` on the module in use stops with no yield; `skills/Connect Account/` in `wiser` is the next human turn, using `connectors/vercel/auth.md` in `wiser`. A connected projects grant cannot stand in for deployments. Other unavailable actions follow that heading; missing readings carry `wiser/standards/conventions.md` Evidence Labels.
 

@@ -1,5 +1,9 @@
 # What changed in DevOps
 
+## v2026.12.07, December 7, 2026
+
+- Every skill now has one name, lowercase with hyphens, and its folder carries the same name: `skills/Site Author/` is `skills/site-author/`, and the skill your app lists as `Site-Author` is listed as `site-author`. All 13 skills are renamed this way, in step with Wiser v2026.12.07. What each skill does is unchanged, and asking in plain words works as before.
+
 ## v2026.11.30, November 30, 2026
 
 - Site Author 0.15.0 and site kit 0.7.0 file a 3D scene from Wiser's 3D Scene: a three.js scene built from your mark that moves as the visitor scrolls and settles into a finished still. File site code takes the scene's bundle once its record shows the Creative Director's Audit of that exact revision, and the site must be at kit 0.7.0, so Upgrade first. A scene can leave room for the page's own copy, its heading among it, pinned inside the scene.

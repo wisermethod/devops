@@ -58,7 +58,7 @@ test('pre-split router already naming src/custom migrates all publish instructio
 });
 
 test('old canonical envelope without custom-code permission adds only the missing policy', () => {
-  const archived = fs.readFileSync(path.join(SKILL, 'zArchive/26-09-24 V1 - site-AGENTS.md'), 'utf8');
+  const archived = fs.readFileSync(path.join(SKILL, 'release/tests/fixtures/router-2026-09-24-AGENTS.md'), 'utf8');
   const dir = envelope(archived, '0.1.0');
   refreshRouter(dir, '0.1.0');
   assert.equal(assessRouter(dir, '0.1.0').stale, false);
@@ -119,7 +119,7 @@ test('missing release-staging boundary in otherwise current router is repaired',
 const ROLLOUT_CONTENT = "Content jobs may change `site/src/content/**` and `site/public/images/**`. Site Author's Edit content files SEO Assets handovers into the paths this kit version supports, after that job's artifact-review and placement checks. A changed published slug needs a `site/public/_redirects` row and Site Publisher Job 2 before publish.";
 const ROLLOUT_PUBLISH = 'Host payload is `site/` or `site/dist/`. Never connect this envelope or the owning root to a host. Envelope `memory/` never rides to a host. Site Author does not publish or run `git init`; the host skill takes the kit folder, and Site Publisher Job 2 gates publish.';
 function rolloutEnvelope(content = ROLLOUT_CONTENT, publish = ROLLOUT_PUBLISH) {
-  const archived = fs.readFileSync(path.join(SKILL, 'zArchive/26-09-24 V1 - site-AGENTS.md'), 'utf8');
+  const archived = fs.readFileSync(path.join(SKILL, 'release/tests/fixtures/router-2026-09-24-AGENTS.md'), 'utf8');
   const oldContent = 'Content jobs may change `site/src/content/**` and `site/public/images/**`. SEO Assets may write `site/public/llms.txt`. A changed published slug needs a `site/public/_redirects` row and Webmaster Job 3 before publish.';
   const oldPublish = ROLLOUT_PUBLISH.replace('Site Publisher Job 2', 'Webmaster Job 3');
   assert.equal(archived.split(oldContent).length, 2);

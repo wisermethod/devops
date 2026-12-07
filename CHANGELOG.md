@@ -1,5 +1,10 @@
 # What changed in DevOps
 
+## v2026.12.07.2, December 7, 2026
+
+- Site Author 0.15.1 brings a site's instructions file up to date whichever Site Author wrote it. One written by Site Author 0.8.0 in October stopped and asked for a rewrite by hand, although its text was exactly what Site Author had written; every wording Site Author has written there since sites moved into their own folders in September is now recognised and updated on its own.
+- A site's own component may add structured data for search engines, such as a book or a page of questions and answers, in the form the kit's own pages use: a `<script type="application/ld+json">` filled from `JSON.stringify(...)` with every `<` escaped. Check used to refuse it. Check of a built site now reads every block of structured data on every page and fails one that is not valid JSON or that holds a `<`.
+
 ## v2026.12.07, December 7, 2026
 
 - Every skill now has one name, lowercase with hyphens, and its folder carries the same name: `skills/Site Author/` is `skills/site-author/`, and the skill your app lists as `Site-Author` is listed as `site-author`. All 13 skills are renamed this way, in step with Wiser v2026.12.07. What each skill does is unchanged, and asking in plain words works as before.

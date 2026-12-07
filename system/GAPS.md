@@ -71,7 +71,7 @@ Counted 2026-11-13: 61 gaps across 13 primitives. Bullet count: `grep -E '^- ' s
 ### Deploy Twenty
 
 - installing a Twenty release other than v2.45.6, or upgrading an install to another release
-- a machine with no Docker, or with no Caddy running in the shape `skills/Deploy Workload/` runs it
+- a machine with no Docker, or with no Caddy running in the shape `skills/deploy-workload/` runs it
 - connecting Google or Microsoft mailboxes, which needs an OAuth client and the provider's approval
 - Cloudflare for SaaS's custom-hostname setting and fallback origin on a zone, which the person turns on in Cloudflare's dashboard
 - creating the bucket, the API tokens and the sending accounts the install uses, which the person does with each vendor
@@ -104,7 +104,7 @@ Counted 2026-11-13: 61 gaps across 13 primitives. Bullet count: `grep -E '^- ' s
 - changing a sign-in list whose application links or covered hostnames cannot be established
 - a sign-in list on a policy that is not reusable, carries settings the connector does not support, or has a name the connector refuses
 
-### Tart VM
+### Local Mac VM
 
 - apps that cannot run commands on the person's Mac
 - a Mac without Apple silicon

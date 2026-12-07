@@ -16,7 +16,7 @@ A WISER domain plugin. This file is this root's constitution. The chain starts h
 
 A WISER plugin for people who run their own servers, self-hosted applications and websites: virtual machines, Docker workloads, light security, application setup, and building and publishing sites.
 
-It ships three experts, DevOps Expert, CRM Expert and Site Publisher; thirteen skills, Prepare VM, VM Inventory, VM Configure, VM Security Audit, Deploy Workload, Deploy Twenty, Back Up Twenty, App People, Tart VM, Set Up Twenty Workspace, Site Author, Cloudflare Pages and Vercel Deploy; and four tools, vm-job, twenty-relay, pages-functions and tart-vm.
+It ships three experts, DevOps Expert, CRM Expert and Site Publisher; thirteen skills, Prepare VM, VM Inventory, VM Configure, VM Security Audit, Deploy Workload, Deploy Twenty, Back Up Twenty, App People, Local Mac VM, Set Up Twenty Workspace, Site Author, Cloudflare Pages and Vercel Deploy; and four tools, vm-job, twenty-relay, pages-functions and tart-vm.
 
 ## What this root is
 
@@ -54,4 +54,4 @@ None is declared at instantiation.
 
 ## Layout
 
-This root's layout is governed by `wiser/standards/plugin-root.md`. That standard's C1 owns the `layout:` stamp: the current tree version, a bare nonnegative integer. `wiser/skills/Onboard Plugin Root/` writes it last, only once every applicable obligation other than the stamp itself scores present or N/A. A stamp written before that would advertise a conformance nothing had earned, which is why an unstamped tree reads as not current rather than as clean.
+This root's layout is governed by `wiser/standards/plugin-root.md`. That standard's C1 owns the `layout:` stamp: the current tree version, a bare nonnegative integer. `wiser/skills/onboard-plugin-root/` writes it last, only once every applicable obligation other than the stamp itself scores present or N/A. A stamp written before that would advertise a conformance nothing had earned, which is why an unstamped tree reads as not current rather than as clean.

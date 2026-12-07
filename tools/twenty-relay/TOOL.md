@@ -14,7 +14,7 @@ One JSON object that carries what a skill sends to put a Twenty install's mail r
 
 ## Context
 
-Use it when `skills/Deploy Twenty/` installs an install's relay, changes a login, or writes the relay's state, and when `skills/Back Up Twenty/` restores one.
+Use it when `skills/deploy-twenty/` installs an install's relay, changes a login, or writes the relay's state, and when `skills/back-up-twenty/` restores one.
 
 The relay is a small SMTP server that runs in its own container on the install's private Docker network, under the name `smtp-relay`, port 2525. Each organisation's shared mailbox in Twenty sends through it with a login bound to that organisation's own domain. Only the relay holds the upstream sending credentials, and only the relay talks to the upstream, over TLS with the certificate verified. It exists because Twenty's own SMTP client does not verify the certificate of the server it sends through, and because one upstream token reaches every domain on its account.
 
@@ -49,7 +49,7 @@ One JSON object on stdout. Nothing is written. Anything else, see Troubleshootin
 
 | Option | Effect | Default |
 |--------|--------|---------|
-| `--install-name <name>` | The install's name, `^[a-z][a-z0-9]{1,12}$`, as `skills/Deploy Twenty/` names it | None; required by every command but `help` |
+| `--install-name <name>` | The install's name, `^[a-z][a-z0-9]{1,12}$`, as `skills/deploy-twenty/` names it | None; required by every command but `help` |
 | `--login <login>` | The organisation's relay login, `^[a-z0-9-]{1,32}$` | None; required by `login-helper` |
 | `--domain <domain>` | The organisation's sending domain, an ASCII hostname, stored lowercase | None; required by `login-helper` |
 | `--upstream <upstream>` | The upstream this login sends through, `^[a-z0-9-]{1,32}$`, as named in `upstreams.json` | None; required by `login-helper` |
@@ -88,7 +88,7 @@ The frame reproduces `vm-job`'s `scheduled` writers, which that tool does not ex
 | `helper` | The text of a POSIX `sh` script |
 | `argv` | `sh`, `-c`, the helper, `sh`, then the install, login, domain, upstream and action |
 
-The helper runs as root on the machine, in a shell the person holds outside the router; on Oracle that is the route `skills/Prepare VM/providers/oracle.md` names. It validates its five arguments against the patterns above, then takes `flock -w 30` on `/opt/<name>/relay/.helper.lock` and holds it through the rename and the signal, before any password exists; a second helper waiting longer than that stops with `another helper is running` and writes nothing. For `add` and `rotate` it reads 32 random bytes from `/dev/urandom` as the password and 16 as the salt, both in hex, **prints the password to `/dev/tty` and nowhere else**, and stops before writing anything if it cannot. It writes a new `logins.json` holding the salt and `sha256(salt + password)`, never the password, by a temporary file, `fsync`, mode `0640`, owner `0:1000`, and `mv -T --` into `/opt/<name>/relay/conf/`, then sends `SIGHUP` to the container `<name>-relay`. Standard output carries `login=`, `domain=` and `hash=`, the first eight hex characters of the stored hash. When the signal fails, it still prints those three lines, says on standard error that `logins.json` is in place and the relay reads it at its next start or `SIGHUP`, and exits 3.
+The helper runs as root on the machine, in a shell the person holds outside the router; on Oracle that is the route `skills/prepare-vm/providers/oracle.md` names. It validates its five arguments against the patterns above, then takes `flock -w 30` on `/opt/<name>/relay/.helper.lock` and holds it through the rename and the signal, before any password exists; a second helper waiting longer than that stops with `another helper is running` and writes nothing. For `add` and `rotate` it reads 32 random bytes from `/dev/urandom` as the password and 16 as the salt, both in hex, **prints the password to `/dev/tty` and nowhere else**, and stops before writing anything if it cannot. It writes a new `logins.json` holding the salt and `sha256(salt + password)`, never the password, by a temporary file, `fsync`, mode `0640`, owner `0:1000`, and `mv -T --` into `/opt/<name>/relay/conf/`, then sends `SIGHUP` to the container `<name>-relay`. Standard output carries `login=`, `domain=` and `hash=`, the first eight hex characters of the stored hash. When the signal fails, it still prints those three lines, says on standard error that `logins.json` is in place and the relay reads it at its next start or `SIGHUP`, and exits 3.
 
 It refuses, writing nothing:
 

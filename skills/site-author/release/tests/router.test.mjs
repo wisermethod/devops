@@ -67,6 +67,30 @@ test('old canonical envelope without custom-code permission adds only the missin
   assert.ok(read(dir).includes('pages-contract.sig'));
 });
 
+const ROUTER_080 = fs.readFileSync(new URL('./fixtures/router-0.8.0-AGENTS.md', import.meta.url), 'utf8');
+
+test('Site Author 0.8.0 router refreshes once and preserves unmanaged bytes', () => {
+  const local = '\n## Site-local notes\n\nKeep the research downloads private.\n';
+  const dir = envelope(ROUTER_080 + local);
+  const original = read(dir);
+  const unchangedPrefix = original.slice(0, original.indexOf('## Content vs code'));
+  const result = refreshRouter(dir, '0.5.0');
+  assert.equal(result.changed, true);
+  assert.deepEqual(archives(dir), [path.basename(result.archive)]);
+  assert.equal(fs.readFileSync(result.archive, 'utf8'), original);
+  assert.ok(read(dir).startsWith(unchangedPrefix));
+  assert.ok(read(dir).endsWith(local));
+  assert.equal(assessRouter(dir, '0.5.0').stale, false);
+  const refreshed = snapshot(dir);
+  assert.deepEqual(refreshRouter(dir, '0.5.0'), { changed: false });
+  assert.deepEqual(snapshot(dir), refreshed);
+});
+
+test('an edited Site Author 0.8.0 passage still refuses refresh', () => {
+  const dir = envelope(ROUTER_080.replace('Content jobs may change', 'Local content jobs may change'));
+  unchangedRefusal(dir, /custom managed passage in Content vs code/);
+});
+
 test('current router is byte-identical, with no archive on first or repeated refresh', () => {
   const dir = envelope();
   const original = fs.readFileSync(path.join(dir, 'AGENTS.md'));
@@ -366,6 +390,102 @@ test('Check admits addresses in script comments, SVG string content and JSON dat
     '<!-- <script>const url = "https://example.com/commented-out";</script> -->',
   ].join('\n'));
   assert.equal(result.status, 0, result.stderr);
+});
+
+const FAQ_JSON = String.raw`JSON.stringify({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity }).replace(/</g, '\\u003c')`;
+const JSON_LD = '<script type="application/ld+json" set:html={json} />';
+function structuredDataSource(declaration, markup = JSON_LD) {
+  return `---\n${declaration}\n---\n${markup}`;
+}
+
+test('Check JSON-LD accepts the custom FAQPage component', () => {
+  const result = checkScene(structuredDataSource(`const json = ${FAQ_JSON};`));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('Check JSON-LD accepts a static mixed-case type and a double-quoted uppercase escape', () => {
+  const declaration = String.raw`const json = JSON.stringify(mainEntity).replace(/</g, "\\u003C")`;
+  const result = checkScene(structuredDataSource(declaration, JSON_LD.replace('application/ld+json', ' Application/LD+JSON ')));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('Check JSON-LD handles a multiline initializer and a comma-separated declaration', () => {
+  const declaration = String.raw`const other = true, json = JSON.
+  stringify({ mainEntity: items.map((item) => ({ name: item.title, text: item.answer })) })
+  .replace(/</g, '\\u003c')
+const last = false`;
+  const result = checkScene(structuredDataSource(declaration));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+for (const [name, declaration, markup, diagnostic] of [
+  ['omitted type', `const json = ${FAQ_JSON}`, '<script set:html={json} />', /static type/],
+  ['module type', `const json = ${FAQ_JSON}`, JSON_LD.replace('application/ld+json', 'module'), /static type/],
+  ['application/json type', `const json = ${FAQ_JSON}`, JSON_LD.replace('ld+json', 'json'), /static type/],
+  ['dynamic type', `const json = ${FAQ_JSON}`, JSON_LD.replace('"application/ld+json"', '{"application/ld+json"}'), /static type/],
+  ['duplicate type', `const json = ${FAQ_JSON}`, JSON_LD.replace(' type=', ' type="module" type='), /static type/],
+  ['src', `const json = ${FAQ_JSON}`, JSON_LD.replace(' set:', ' src="/script.js" set:'), /without src/],
+  ['another directive', `const json = ${FAQ_JSON}`, JSON_LD.replace(' set:', ' is:inline set:'), /without src or other directives/],
+  ['spread attribute', `const json = ${FAQ_JSON}`, JSON_LD.replace(' set:', ' {...attrs} set:'), /spread/],
+  ['mutable binding', `let json = ${FAQ_JSON}`, JSON_LD, /frontmatter const/],
+  ['duplicate declaration', `const json = ${FAQ_JSON}; const json = ${FAQ_JSON};`, JSON_LD, /frontmatter const/],
+  ['duplicate declarator', `const json = ${FAQ_JSON}, json = ${FAQ_JSON};`, JSON_LD, /frontmatter const/],
+  ['a similarly named Astro component', `const json = ${FAQ_JSON}`, JSON_LD.replace('<script', '<Script'), /Astro component/],
+  ['shadowed binding', `const json = ${FAQ_JSON}`, `{items.map((json) => ${JSON_LD})}`, /frontmatter const/],
+  ['missing escape', 'const json = JSON.stringify(mainEntity)', JSON_LD, /initializer/],
+  ['spread argument', FAQ_JSON.replace(/\{.*\}/, '...args').replace(/^/, 'const json = '), JSON_LD, /initializer/],
+  ['extra operation', `const json = ${FAQ_JSON} + suffix`, JSON_LD, /initializer/],
+  ['inline expression', `const json = ${FAQ_JSON}`, JSON_LD.replace('{json}', '{json + suffix}'), /single identifier/],
+  ['set:text', `const json = ${FAQ_JSON}`, JSON_LD.replace('set:html', 'set:text'), /set:text.*cannot read/],
+  ['define:vars', `const json = ${FAQ_JSON}`, JSON_LD.replace('set:html={json}', 'define:vars={{ json }}'), /define:vars.*cannot read/],
+]) {
+  test('Check JSON-LD refuses ' + name, () => {
+    const result = checkScene(structuredDataSource(declaration, markup));
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok(result.stderr.split('\n').some((line) => line.includes(CUSTOM_SCENE) && diagnostic.test(line)), result.stderr);
+  });
+}
+
+for (const [name, body, diagnostic, type = " Application/LD+JSON "] of [
+  ['an unescaped </script cutting the body short', '{"name":"</script><p>outside</p>"}', /JSON-LD does not parse/],
+  ['literal less-than character', '{"name":"<example>"}', /JSON-LD.*contains a literal </],
+  ['invalid JSON', '{"name":}', /JSON-LD does not parse/],
+  ['an encoded JSON-LD type', '{bad}', /JSON-LD does not parse/, 'application&#47;ld&plus;json'],
+  ['valid escaped JSON', String.raw`{"name":"\u003c/script\u003e"}`, null],
+]) {
+  test('Check built JSON-LD verifies ' + name, () => {
+    const dir = envelope(CURRENT, '0.7.0', true);
+    const dist = path.join(dir, 'site/dist');
+    fs.mkdirSync(dist);
+    fs.writeFileSync(path.join(dist, 'llms.txt'), '# Example\n');
+    fs.writeFileSync(path.join(dist, 'index.html'), `<!doctype html><html><head>
+<title>Example</title><meta name="description" content="Example"><meta property="og:title" content="Example">
+<meta property="og:url" content="https://example.test/"><link rel="canonical" href="https://example.test/">
+<script type="application/ld+json">{}</script>
+<script data-note=">" type="${type}">${body}</script>
+</head><body><h1>Example</h1></body></html>`);
+    const result = command('check.mjs', ['--built', dir]);
+    if (diagnostic) {
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.ok(result.stderr.split('\n').some((line) => line.includes('dist/index.html') && diagnostic.test(line)), result.stderr);
+    } else {
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    }
+  });
+}
+
+test('Check built JSON-LD skips a self-closing script in SVG', () => {
+  const dir = envelope(CURRENT, '0.7.0', true);
+  const dist = path.join(dir, 'site/dist');
+  fs.mkdirSync(dist);
+  fs.writeFileSync(path.join(dist, 'llms.txt'), '# Example\n');
+  fs.writeFileSync(path.join(dist, 'index.html'), `<!doctype html><html><head>
+<title>Example</title><meta name="description" content="Example"><meta property="og:title" content="Example">
+<meta property="og:url" content="https://example.test/"><link rel="canonical" href="https://example.test/">
+<script type="application/ld+json">{}</script>
+</head><body><h1>Example</h1><svg><script type="application/ld+json"/></svg></body></html>`);
+  const result = command('check.mjs', ['--built', dir]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
 test('Upgrade refuses ambiguous router before replacing any kit file', () => {

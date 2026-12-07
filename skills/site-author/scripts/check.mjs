@@ -1458,7 +1458,11 @@ function tagAttrs(tag, astro = false, onValue, readExpression = skipJsBraces) {
   while (i < tag.length) {
     while (i < tag.length && /[\s/]/.test(tag[i])) i++;
     if (i >= tag.length || tag[i] === ">") break;
-    if (astro && tag[i] === "{") { i = readExpression(tag, i); continue; }
+    if (astro && tag[i] === "{") {
+      onValue?.(undefined);
+      i = readExpression(tag, i);
+      continue;
+    }
     const name = /^[A-Za-z_:][-\w:.]*/.exec(tag.slice(i));
     if (!name) { i++; continue; }
     const key = name[0].toLowerCase();
@@ -1550,37 +1554,49 @@ function customTags(text, start) {
   scanMarkup(start, []);
   return tags.sort((a, b) => a.index - b.index);
 }
-// File site code serializes each markup segment as a quoted literal.
-function frontmatterStrings(code) {
-  const tokens = [...jsTokens(code)].filter(({ depth }) => depth === 0);
-  const constants = new Map();
-  // Every top-level const name, whatever it is assigned, and every string literal in the frontmatter joined in source order and decoded:
-  // a packaged component assembles its markup from literals and escaped props, so the literals, joined, are what could carry a tag.
-  constants.declared = new Set();
-  constants.joined = [...jsTokens(code)].filter(({ kind }) => kind === "string").map(({ start, end }) => decodeJsString(code.slice(start + 1, end - 1))).join("");
+function frontmatterConstants(code) {
+  const tokens = [...jsTokens(code)];
+  const initializers = new Map();
+  // Packaged Fragment markup joins literal segments around escaped props.
+  const joined = tokens.filter(({ kind }) => kind === "string").map(({ start, end }) => decodeJsString(code.slice(start + 1, end - 1))).join("");
   for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i].value !== "const" || [".", "?."].includes(tokens[i - 1]?.value)) continue;
-    const name = tokens[i + 1];
-    if (name?.kind !== "word" || tokens[i + 2]?.value !== "=") continue;
-    constants.declared.add(decodeJsIdentifier(name.value));
-    let j = i + 3;
-    let html = "";
-    while (tokens[j]?.kind === "string" && code[tokens[j].start] !== "`") {
-      const { start, end } = tokens[j++];
-      html += decodeJsString(code.slice(start + 1, end - 1));
-      const next = tokens[j];
-      // A line break can terminate a declaration only if the next token cannot continue its initializer.
-      if (!next || next.value === ";" || next.value === "," || next.kind === "word"
-        && !["in", "instanceof", "as", "satisfies"].includes(next.value)
-        && /[\r\n\u2028\u2029]/.test(code.slice(end, next.start))) {
-        constants.set(decodeJsIdentifier(name.value), html);
-        break;
+    if (tokens[i].depth !== 0 || tokens[i].value !== "const" || [".", "?."].includes(tokens[i - 1]?.value)) continue;
+    do {
+      const name = tokens[++i];
+      if (name?.kind !== "word" || tokens[i + 1]?.value !== "=") break;
+      const start = tokens[i + 2]?.start ?? code.length;
+      i += 2;
+      // A top-level comma separates declarators. A line break can end a declaration
+      // when the next token is a word that cannot continue the initializer.
+      while (i < tokens.length) {
+        const token = tokens[i];
+        if (token.depth === 0 && [";", ","].includes(token.value)) break;
+        const next = tokens[i + 1];
+        const canEnd = token.kind !== "punctuator" || [")", "]", "}", "++", "--"].includes(token.value);
+        if (canEnd && next?.depth === 0 && next.kind === "word" && !["in", "instanceof", "as", "satisfies"].includes(next.value)
+          && /[\r\n\u2028\u2029]/.test(code.slice(token.end, next.start))) {
+          i++;
+          break;
+        }
+        i++;
       }
-      if (next.value !== "+") break;
-      j++;
-    }
+      const binding = decodeJsIdentifier(name.value);
+      const initializer = code.slice(start, tokens[i]?.start);
+      initializers.set(binding, initializers.has(binding) ? null : initializer);
+    } while (tokens[i]?.value === ",");
+    i--;
   }
-  return constants;
+  return { initializers, joined };
+}
+function escapedJsonInitializer(code) {
+  const tokens = [...jsTokens(code, 0, { expression: true })];
+  if (!["JSON", ".", "stringify", "("].every((value, i) => tokens[i]?.value === value)) return false;
+  const close = tokens.findIndex(({ value, depth }, i) => i >= 4 && value === ")" && depth === 1);
+  if (close <= 4 || tokens.slice(4, close).some(({ value, depth, start }) =>
+    depth === 1 && (value === "," || code.startsWith("...", start)))) return false;
+  const suffix = tokens.slice(close + 1).map(({ start, end }) => code.slice(start, end));
+  return suffix.length === 7 && suffix[0] === "." && suffix[1] === "replace" && suffix[2] === "("
+    && suffix[3] === "/</g" && suffix[4] === "," && /^(["'])\\\\u003[cC]\1$/.test(suffix[5]) && suffix[6] === ")";
 }
 function hasEventAttribute(html) {
   const tags = /<!--[\s\S]*?(?:-->|$)|<[a-z][\w:.-]*(?=[\s/>])/gi;
@@ -1783,10 +1799,19 @@ function checkCustomAstro(file, deps) {
   for (const { name, tag, start, end, references, expressionEnds } of customTags(text, offset)) {
     let htmlExpression;
     let htmlAssignments = 0;
+    let typeAssignments = 0;
+    let dynamicType = false;
+    let implicitAttribute = false;
     const attrs = tagAttrs(tag, true, (key, value, expression) => {
-      if (key !== "set:html") return;
-      htmlAssignments++;
-      if (expression) htmlExpression = value;
+      if (key === undefined) implicitAttribute = true;
+      if (key === "type") {
+        typeAssignments++;
+        dynamicType ||= expression;
+      }
+      if (key === "set:html") {
+        htmlAssignments++;
+        if (expression) htmlExpression = value;
+      }
     }, (code, i) => expressionEnds.get(i) ?? skipJsBraces(code, i));
     const lower = name.toLowerCase();
     const address = lower === "script" ? attrs.src : lower === "link" ? attrs.href : undefined;
@@ -1794,30 +1819,47 @@ function checkCustomAstro(file, deps) {
       const asset = lower === "script" ? "script src" : "link href";
       problems.add(`<${asset}="${address.trim()}"> must not load an absolute http:, https: or // address`);
     }
-    if (lower !== "script") {
-      if (!Object.hasOwn(attrs, "set:html")) continue;
-      if (name !== "Fragment") {
-        problems.add(`<${name}> uses set:html, which check only allows on <Fragment>`);
-        continue;
-      }
+    if (Object.hasOwn(attrs, "set:html")) {
       const binding = htmlAssignments === 1 && htmlExpression?.slice(1, -1).trim();
       const identifier = binding && new RegExp(`^${JS_IDENTIFIER_SOURCE}$`, "u").test(binding);
-      constants ??= frontmatterStrings(front?.index === 0 ? front[1] : "");
+      constants ??= frontmatterConstants(front?.index === 0 ? front[1] : "");
       const bindingName = identifier ? decodeJsIdentifier(binding) : undefined;
       // A name used by the surrounding expression may resolve to a local binding.
-      const declared = bindingName !== undefined && constants.declared.has(bindingName) && !references.some((words) => words.has(bindingName));
-      if (!declared) problems.add("<Fragment> set:html requires a frontmatter const");
-      else if (/<script/i.test(constants.joined)) problems.add("<Fragment> set:html: the frontmatter's string literals, joined, contain a script tag");
-      else if (hasEventAttribute(constants.joined)) problems.add("<Fragment> set:html: the frontmatter's string literals, joined, contain an event-handler attribute");
-      continue;
+      const declared = constants.initializers.has(bindingName) && !references.some((words) => words.has(bindingName));
+      if (lower === "script") {
+        const initializer = declared ? constants.initializers.get(bindingName) : null;
+        const refusal = "<script> uses set:html, a channel check cannot read";
+        if (name !== "script") {
+          problems.add(refusal + " on an Astro component");
+        } else if (typeAssignments !== 1 || dynamicType || attrs.type.trim().toLowerCase() !== "application/ld+json") {
+          problems.add(refusal + ' without one static type="application/ld+json"');
+        } else if (Object.hasOwn(attrs, "src") || Object.keys(attrs).some((key) => key !== "set:html" && key.includes(":")) || implicitAttribute) {
+          problems.add(refusal + " unless the script is without src or other directives or spread/shorthand attributes");
+        } else if (!identifier) {
+          problems.add(refusal + " without a single identifier");
+        } else if (initializer === null) {
+          problems.add(refusal + " without a frontmatter const declared once and unshadowed");
+        } else if (!escapedJsonInitializer(initializer)) {
+          problems.add(refusal + String.raw` without the initializer JSON.stringify(expression).replace(/</g, '\\u003c')`);
+        }
+      } else if (name !== "Fragment") {
+        problems.add(`<${name}> uses set:html, which check only allows on <Fragment> or a JSON-LD <script>`);
+      } else if (!declared) {
+        problems.add("<Fragment> set:html requires a frontmatter const");
+      } else if (/<script/i.test(constants.joined)) {
+        problems.add("<Fragment> set:html: the frontmatter's string literals, joined, contain a script tag");
+      } else if (hasEventAttribute(constants.joined)) {
+        problems.add("<Fragment> set:html: the frontmatter's string literals, joined, contain an event-handler attribute");
+      }
     }
+    if (lower !== "script") continue;
     const body = text.slice(start, end);
     markup.push(text.slice(offset, start));
     offset = end;
-    for (const directive of ["define:vars", "set:html", "set:text"]) {
+    for (const directive of ["define:vars", "set:text"]) {
       if (Object.hasOwn(attrs, directive)) problems.add(`<script> uses ${directive}, a channel check cannot read`);
     }
-    if (/^application\/(?:ld\+)?json$/i.test(attrs.type ?? "")) continue;
+    if (/^application\/(?:ld\+)?json$/i.test(attrs.type?.trim() ?? "")) continue;
     scanImports(body);
     for (const value of scriptAddresses(body)) problems.add(`<script> string ${JSON.stringify(value)} must not use an absolute http:, https: or // address`);
   }
@@ -1889,7 +1931,7 @@ function checkCustom() {
 }
 // Head slots of a built page. Comments, scripts, styles, titles' own text, and templates do not supply an h1.
 function builtPageFacts(html) {
-  const facts = { title: "", description: false, canonical: false, ogTitle: false, ogUrl: false, jsonLd: false, h1: 0 };
+  const facts = { title: "", description: false, canonical: false, ogTitle: false, ogUrl: false, jsonLd: false, jsonLdScripts: [], h1: 0 };
   const contexts = [];
   let templateDepth = 0;
   const inForeign = () => contexts.length > 0 && contexts[contexts.length - 1].foreign;
@@ -1912,7 +1954,7 @@ function builtPageFacts(html) {
       i = end === -1 ? html.length : end + 1;
       continue;
     }
-    const match = /^<(\/?)([A-Za-z][A-Za-z0-9:-]*)/.exec(html.slice(lt, lt + 64));
+    const match = /^<(\/?)([A-Za-z][^\s/>]*)/.exec(html.slice(lt, lt + 64));
     if (!match) { i = lt + 1; continue; }
     const name = match[2].toLowerCase();
     const closing = match[1] === "/";
@@ -1926,27 +1968,45 @@ function builtPageFacts(html) {
       continue;
     }
     if (inForeign() && BREAKOUT.has(name)) while (inForeign()) contexts.pop();
-    if (inForeign()) {
+    const foreign = inForeign();
+    let jsonLd = false;
+    if (name === "script") {
+      let type;
+      tagAttrs(tag, false, (key, value) => {
+        // HTML uses the first attribute when a name appears twice.
+        if (key === "type") type ??= value ?? "";
+      });
+      // HTML attribute values resolve character references. Only ASCII characters
+      // can participate in this MIME type or its surrounding whitespace.
+      const decodedType = type?.replace(/&#(?:x([\da-f]+)|(\d+));?|&(sol|plus|Tab|NewLine);/gi, (raw, hex, decimal, named) => {
+        if (named) return { sol: "/", plus: "+", Tab: "\t", NewLine: "\n" }[named] ?? raw;
+        const point = hex === undefined ? Number(decimal) : parseInt(hex, 16);
+        return point < 128 ? String.fromCharCode(point) : raw;
+      });
+      jsonLd = decodedType?.toLowerCase().split(";", 1)[0].trim() === "application/ld+json";
+    }
+    if (jsonLd || (!foreign && RAW_TEXT.has(name))) {
+      const close = new RegExp(`</${name}(?=[\\s/>])`, "gi");
+      close.lastIndex = i;
+      const found = foreign && selfClosing ? null : close.exec(html);
+      const textEnd = foreign && selfClosing ? i : found?.index ?? html.length;
+      const active = templateDepth === 0 && !foreign;
+      // A self-closing script in SVG or MathML has no text to verify.
+      if (jsonLd && !(foreign && selfClosing)) {
+        facts.jsonLd ||= active;
+        facts.jsonLdScripts.push({ body: html.slice(i, textEnd), active });
+      }
+      if (active && name === "title") {
+        const title = html.slice(i, textEnd).replace(/\s+/g, " ").trim();
+        if (title) facts.title ||= title;
+      }
+      i = textEnd;
+      continue;
+    }
+    if (foreign) {
       if (HTML_INSIDE_FOREIGN.has(name) && !selfClosing) contexts.push({ name, foreign: false });
     } else {
       if (FOREIGN.has(name) && !selfClosing) contexts.push({ name, foreign: true });
-      if (RAW_TEXT.has(name)) {
-        const close = new RegExp(`</${name}(?=[\\s/>])`, "gi");
-        close.lastIndex = i;
-        const found = close.exec(html);
-        const textEnd = found ? found.index : html.length;
-        if (templateDepth === 0 && name === "title") {
-          const text = html.slice(i, textEnd).replace(/\s+/g, " ").trim();
-          if (text) facts.title = facts.title || text;
-        }
-        // A script is raw text, so its type is read here, before the body is skipped.
-        if (templateDepth === 0 && name === "script") {
-          const attrs = tagAttrs(tag);
-          if ((attrs.type || "").toLowerCase().split(/\s*;\s*/)[0] === "application/ld+json") facts.jsonLd = true;
-        }
-        i = found ? found.index : html.length;
-        continue;
-      }
       if (name === "template") { templateDepth++; continue; }
     }
     if (templateDepth > 0 || inForeign()) continue;
@@ -2131,12 +2191,15 @@ function checkKitHtml(shown, html, file, dist) {
   // Every @id a page's structured data points to is a node that page carries; a declared person is on every page, and the profile page is a ProfilePage about them.
   const nodes = new Set();
   const refs = [];
-  let parsed = true;
   const types = [];
-  const live = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<template\b[\s\S]*?<\/template\s*>/gi, "");
-  for (const m of live.matchAll(/<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+  for (const { body, active } of facts.jsonLdScripts) {
+    if (body.includes("<")) fail(`${shown}: JSON-LD script contains a literal <`);
     let data;
-    try { data = JSON.parse(m[1]); } catch { parsed = false; continue; }
+    try { data = JSON.parse(body); } catch {
+      fail(`${shown}: its JSON-LD does not parse`);
+      continue;
+    }
+    if (!active) continue;
     const walk = (v) => {
       if (Array.isArray(v)) { v.forEach(walk); return; }
       if (v === null || typeof v !== "object") return;
@@ -2147,7 +2210,6 @@ function checkKitHtml(shown, html, file, dist) {
     };
     walk(data);
   }
-  if (!parsed) fail(`${shown}: its JSON-LD does not parse`);
   for (const ref of refs) if (!nodes.has(ref)) fail(`${shown}: its JSON-LD points to ${ref}, a node the page does not carry`);
   if (isObject(kit.person)) {
     const route = file ? null : shown.slice(0, shown.lastIndexOf(" at "));

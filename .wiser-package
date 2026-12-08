@@ -1,0 +1,10 @@
+{
+  "bases": {
+    "wiser": "6f5623a04b8752a49a5647ae5c6bdc4c633d075a"
+  },
+  "files": 115,
+  "format": 1,
+  "plugin": "devops",
+  "shiplist": "3d2bfe1bff35e153470fe45ea71ce146aa9fd733",
+  "source_commit": "63d664b0ee5b6c9ed2f20d10f89836c009151562"
+}

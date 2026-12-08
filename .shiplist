@@ -29,3 +29,21 @@ ship tools/**
 test **/tests/**
 test **/*.test.js
 test **/*.test.mjs
+
+# The publisher's release records for Site Author's kit, and the tests that hold them to the kit.
+# Nothing there is distributed in the kit; the tests read the records, so both are laid over together.
+test skills/site-author/release/**
+
+# What a shipped file names and a member's copy leaves out, each with its reason.
+# A package manifest's test script names the test folder; a member's copy never runs npm test.
+allow **/package.json -> **/tests
+# The relay's guide describes what its tests check, for someone working in the source.
+allow tools/twenty-relay/TOOL.md -> tools/twenty-relay/tests
+# The relay's guide describes what its tests check, for someone working in the source.
+allow tools/twenty-relay/TOOL.md -> tools/twenty-relay/tests/**
+# The kit writes this folder itself when a member's site builds; it is never in the plugin.
+allow skills/site-author/kit/astro.config.mjs -> skills/site-author/kit/.astro
+# The kit asks whether a member's site has these content folders; a site without them is normal.
+allow skills/site-author/kit/src/content.config.ts -> skills/site-author/kit/src/content/**
+# The site's build writes the schedule file before the Function is bundled; it is never in the plugin.
+allow skills/site-author/kit/src/function/_worker.js -> skills/site-author/kit/src/function/schedule.bin
